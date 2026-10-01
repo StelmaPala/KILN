@@ -31,7 +31,7 @@ import type { MidiClip, MidiClipNote, MidiTrackName } from "./midi-file";
 
 export type LoopOptions = {
   bars?: number;
-  bpm?: number;
+  bpm?: number | "random";
   key?: (typeof NOTE_NAMES)[number] | "random";
   mode?: MelodyPlan["mode"] | "random";
   instrument?: LoopInstrument | "random";
@@ -70,7 +70,8 @@ export function generateMidiLoop(opts: LoopOptions = {}): GeneratedMidiLoop {
       ? choice(["Major", "Minor"] as const)
       : (opts.mode ?? plan?.mode ?? choice(["Major", "Minor"] as const));
   const intervals = SCALE_INTERVALS[mode]!;
-  const bpm = opts.bpm ?? plan?.bpm ?? randInt(88, 148);
+  const bpm =
+    opts.bpm === "random" ? randInt(55, 200) : (opts.bpm ?? plan?.bpm ?? randInt(55, 200));
   const scaleName = `${NOTE_NAMES[rootIndex]} ${mode}`;
   const style: LoopStyle = plan?.style ?? opts.style ?? choice(LOOP_STYLES);
   const rootMidi = 48 + rootIndex;

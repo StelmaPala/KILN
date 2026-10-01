@@ -128,6 +128,7 @@ export function Studio() {
   const [progress, setProgress] = useState(0);
   const [bars, setBars] = useState(8);
   const [loopBpm, setLoopBpm] = useState(120);
+  const [loopRandomTempo, setLoopRandomTempo] = useState(false);
   const [loopKey, setLoopKey] = useState<LoopKeySelection>("random");
   const [loopMode, setLoopMode] = useState<LoopModeSelection>("random");
   const [loopStyle, setLoopStyle] = useState<LoopStyleSelection>("random");
@@ -164,6 +165,7 @@ export function Studio() {
   const barsRef = useRef(bars);
   const loopSettingsRef = useRef({
     bpm: loopBpm,
+    randomTempo: loopRandomTempo,
     key: loopKey,
     mode: loopMode,
     instrument: midiPreviewInstrument,
@@ -175,6 +177,7 @@ export function Studio() {
   playingIdRef.current = playingId;
   loopSettingsRef.current = {
     bpm: loopBpm,
+    randomTempo: loopRandomTempo,
     key: loopKey,
     mode: loopMode,
     instrument: midiPreviewInstrument,
@@ -520,7 +523,7 @@ export function Studio() {
       try {
         const generated = generateMidiLoop({
           bars: barsRef.current,
-          bpm: settings.bpm,
+          bpm: settings.randomTempo ? "random" : settings.bpm,
           key: settings.key,
           mode: settings.mode,
           instrument: settings.instrument,
@@ -1226,6 +1229,8 @@ export function Studio() {
                 <LoopPitchControl
                   bpm={loopBpm}
                   onBpmChange={setLoopBpm}
+                  randomTempo={loopRandomTempo}
+                  onRandomTempoChange={setLoopRandomTempo}
                   keyName={loopKey}
                   onKeyChange={setLoopKey}
                   mode={loopMode}
@@ -1793,6 +1798,8 @@ function BarLengthControl({
 function LoopPitchControl({
   bpm,
   onBpmChange,
+  randomTempo,
+  onRandomTempoChange,
   keyName,
   onKeyChange,
   mode,
@@ -1807,6 +1814,8 @@ function LoopPitchControl({
 }: {
   bpm: number;
   onBpmChange: (next: number) => void;
+  randomTempo: boolean;
+  onRandomTempoChange: (next: boolean) => void;
   keyName: LoopKeySelection;
   onKeyChange: (next: LoopKeySelection) => void;
   mode: LoopModeSelection;
@@ -1834,7 +1843,21 @@ function LoopPitchControl({
         <label htmlFor="loop-bpm" className="text-sm text-muted-foreground">
           {t("Tempo", "Tempo")}
         </label>
-        <span className="font-mono text-sm tabular-nums text-foreground">{bpm} BPM</span>
+        <div className="flex items-center gap-3">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={randomTempo}
+              onChange={(event) => onRandomTempoChange(event.target.checked)}
+              aria-label={t("Losowe tempo MIDI", "Random MIDI tempo")}
+              className="size-4 accent-primary"
+            />
+            {t("Losowe", "Random")}
+          </label>
+          <span className="font-mono text-sm tabular-nums text-foreground">
+            {randomTempo ? t("55–200 BPM", "55–200 BPM") : `${bpm} BPM`}
+          </span>
+        </div>
       </div>
       <input
         id="loop-bpm"
@@ -1843,8 +1866,9 @@ function LoopPitchControl({
         max={180}
         step={1}
         value={bpm}
+        disabled={randomTempo}
         onChange={(event) => onBpmChange(Number(event.target.value))}
-        className="w-full"
+        className="w-full disabled:cursor-not-allowed disabled:opacity-40"
         aria-valuemin={60}
         aria-valuemax={180}
         aria-valuenow={bpm}
