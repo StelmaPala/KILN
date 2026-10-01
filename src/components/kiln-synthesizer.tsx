@@ -40,8 +40,12 @@ import {
   type SynthClassicWaveform,
   type SynthFilterType,
   type SynthLfoTarget,
+  type SynthNoiseProfile,
+  type SynthOscillatorMode,
   type SynthParams,
   type SynthUnison,
+  SYNTH_NOISE_PROFILES,
+  sampleNoise,
   type SynthWavetableId,
 } from "@/lib/audio/synth";
 import {
@@ -66,6 +70,8 @@ const DEFAULT_SYNTH_PARAMS: SynthParams = {
   oscillatorModeB: "wavetable",
   classicWaveA: "saw",
   classicWaveB: "square",
+  noiseA: "white",
+  noiseB: "pink",
   oscBEnabled: true,
   filterEnabled: true,
   lfoEnabled: true,
@@ -197,10 +203,12 @@ function isSynthParams(value: unknown): value is SynthParams {
   return (
     SYNTH_WAVETABLES.some(({ id }) => id === value.wavetableA) &&
     SYNTH_WAVETABLES.some(({ id }) => id === value.wavetableB) &&
-    ["classic", "wavetable"].includes(String(value.oscillatorModeA)) &&
-    ["classic", "wavetable"].includes(String(value.oscillatorModeB)) &&
+    ["classic", "wavetable", "noise"].includes(String(value.oscillatorModeA)) &&
+    ["classic", "wavetable", "noise"].includes(String(value.oscillatorModeB)) &&
     CLASSIC_WAVES.some(({ value: wave }) => wave === value.classicWaveA) &&
     CLASSIC_WAVES.some(({ value: wave }) => wave === value.classicWaveB) &&
+    SYNTH_NOISE_PROFILES.some(({ id }) => id === value.noiseA) &&
+    SYNTH_NOISE_PROFILES.some(({ id }) => id === value.noiseB) &&
     typeof value.oscBEnabled === "boolean" &&
     typeof value.filterEnabled === "boolean" &&
     typeof value.lfoEnabled === "boolean" &&
@@ -746,20 +754,83 @@ function envelopePath(attack: number, decay: number, sustain: number, release: n
 
 function WavetableDisplay({ params }: { params: SynthParams }) {
   const { t } = useI18n();
+  const [motionPhase, setMotionPhase] = useState(0);
+  const moving =
+    params.lfoEnabled &&
+    params.lfoDepth > 0 &&
+    (params.lfoTarget === "pitch" || params.lfoTarget === "both");
+  const movingA = moving && params.oscillatorModeA !== "noise";
+  const movingB = moving && params.oscillatorModeB !== "noise";
+  const hasNoise =
+    params.oscillatorModeA === "noise" ||
+    (params.oscBEnabled && params.oscillatorModeB === "noise");
+  const animateDisplay = moving || hasNoise;
+  useEffect(() => {
+    if (!animateDisplay || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setMotionPhase(0);
+      return;
+    }
+    let frame = 0;
+    let lastUpdate = 0;
+    let phase = 0;
+    let previousTime = 0;
+    const animate = (time: number) => {
+      if (previousTime > 0) {
+        phase = (phase + ((time - previousTime) * (moving ? params.lfoRate : 3)) / 1000) % 1;
+      }
+      if (time - lastUpdate >= 32) {
+        setMotionPhase(phase);
+        lastUpdate = time;
+      }
+      previousTime = time;
+      frame = window.requestAnimationFrame(animate);
+    };
+    frame = window.requestAnimationFrame(animate);
+    return () => window.cancelAnimationFrame(frame);
+  }, [animateDisplay, moving, params.lfoRate]);
+
   const tableA = params.oscillatorModeA === "classic" ? params.classicWaveA : params.wavetableA;
   const tableB = params.oscillatorModeB === "classic" ? params.classicWaveB : params.wavetableB;
   const positionA = params.oscillatorModeA === "classic" ? 0.5 : params.morphA;
   const positionB = params.oscillatorModeB === "classic" ? 0.5 : params.morphB;
+  const phaseA = movingA ? ((params.phaseA / 360 + motionPhase) % 1) * 360 : params.phaseA;
+  const phaseB = movingB ? ((params.phaseB / 360 + motionPhase) % 1) * 360 : params.phaseB;
   const waveA = useMemo(
-    () => sampleWavetable(tableA, positionA, 128, params.phaseA),
-    [params.phaseA, positionA, tableA],
+    () =>
+      params.oscillatorModeA === "noise"
+        ? sampleNoise(
+            params.noiseA,
+            128,
+            4096,
+            0x4b494c4e +
+              SYNTH_NOISE_PROFILES.findIndex(({ id }) => id === params.noiseA) +
+              Math.floor(motionPhase * 1_000_000),
+          )
+        : sampleWavetable(tableA, positionA, 128, phaseA),
+    [motionPhase, params.noiseA, params.oscillatorModeA, phaseA, positionA, tableA],
   );
   const waveB = useMemo(
-    () => sampleWavetable(tableB, positionB, 128, params.phaseB),
-    [params.phaseB, positionB, tableB],
+    () =>
+      params.oscillatorModeB === "noise"
+        ? sampleNoise(
+            params.noiseB,
+            128,
+            4096,
+            0x4b494c4e +
+              SYNTH_NOISE_PROFILES.findIndex(({ id }) => id === params.noiseB) +
+              Math.floor(motionPhase * 1_000_000),
+          )
+        : sampleWavetable(tableB, positionB, 128, phaseB),
+    [motionPhase, params.noiseB, params.oscillatorModeB, phaseB, positionB, tableB],
   );
-  const waveLabelA = SYNTH_WAVETABLES.find((item) => item.id === tableA)?.label ?? "Custom";
-  const waveLabelB = SYNTH_WAVETABLES.find((item) => item.id === tableB)?.label ?? "Custom";
+  const waveLabelA =
+    params.oscillatorModeA === "noise"
+      ? `${SYNTH_NOISE_PROFILES.find(({ id }) => id === params.noiseA)?.label ?? "Noise"} Noise`
+      : (SYNTH_WAVETABLES.find((item) => item.id === tableA)?.label ?? "Custom");
+  const waveLabelB =
+    params.oscillatorModeB === "noise"
+      ? `${SYNTH_NOISE_PROFILES.find(({ id }) => id === params.noiseB)?.label ?? "Noise"} Noise`
+      : (SYNTH_WAVETABLES.find((item) => item.id === tableB)?.label ?? "Custom");
 
   return (
     <div className="grid gap-3 md:grid-cols-2">
@@ -769,12 +840,18 @@ function WavetableDisplay({ params }: { params: SynthParams }) {
             OSC A ·{" "}
             {params.oscillatorModeA === "classic"
               ? t("Klasyczny", "Classic")
-              : t("Tablica fal", "Wavetable")}
+              : params.oscillatorModeA === "noise"
+                ? t("Szum", "Noise")
+                : t("Tablica fal", "Wavetable")}
           </span>
           <span>
-            {params.oscillatorModeA === "classic"
-              ? `${t("Faza", "Phase")} ${Math.round(params.phaseA)}°`
-              : `${t("Pozycja", "Position")} ${Math.round(params.morphA * 100)}%`}
+            {params.oscillatorModeA === "noise"
+              ? t("Szum nie śledzi nut", "Noise is not pitch-tracked")
+              : movingA
+                ? `LFO ${params.lfoRate.toFixed(1)} Hz · ${t("RUCH", "MOTION")}`
+                : params.oscillatorModeA === "classic"
+                  ? `${t("Faza", "Phase")} ${Math.round(params.phaseA)}°`
+                  : `${t("Pozycja", "Position")} ${Math.round(params.morphA * 100)}%`}
           </span>
         </div>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-28 w-full">
@@ -797,8 +874,9 @@ function WavetableDisplay({ params }: { params: SynthParams }) {
             <i className="size-1.5 rounded-full bg-foreground" /> {waveLabelA}
           </span>
           <span>
-            {params.oscADetune > 0 ? "+" : ""}
-            {Math.round(params.oscADetune)} ct
+            {params.oscillatorModeA === "noise"
+              ? t("bez strojenia", "no pitch")
+              : `${params.oscADetune > 0 ? "+" : ""}${Math.round(params.oscADetune)} ct`}
           </span>
         </div>
       </div>
@@ -810,13 +888,19 @@ function WavetableDisplay({ params }: { params: SynthParams }) {
             {params.oscBEnabled
               ? params.oscillatorModeB === "classic"
                 ? t("Klasyczny", "Classic")
-                : t("Tablica fal", "Wavetable")
+                : params.oscillatorModeB === "noise"
+                  ? t("Szum", "Noise")
+                  : t("Tablica fal", "Wavetable")
               : t("WYŁ.", "OFF")}
           </span>
           <span>
-            {params.oscillatorModeB === "classic"
-              ? `${t("Faza", "Phase")} ${Math.round(params.phaseB)}°`
-              : `${t("Pozycja", "Position")} ${Math.round(params.morphB * 100)}%`}
+            {params.oscillatorModeB === "noise"
+              ? t("Szum nie śledzi nut", "Noise is not pitch-tracked")
+              : movingB
+                ? `LFO ${params.lfoRate.toFixed(1)} Hz · ${t("RUCH", "MOTION")}`
+                : params.oscillatorModeB === "classic"
+                  ? `${t("Faza", "Phase")} ${Math.round(params.phaseB)}°`
+                  : `${t("Pozycja", "Position")} ${Math.round(params.morphB * 100)}%`}
           </span>
         </div>
         <svg
@@ -843,8 +927,9 @@ function WavetableDisplay({ params }: { params: SynthParams }) {
             <i className="size-1.5 rounded-full bg-muted-foreground" /> {waveLabelB}
           </span>
           <span>
-            {params.oscBDetune > 0 ? "+" : ""}
-            {Math.round(params.oscBDetune)} ct
+            {params.oscillatorModeB === "noise"
+              ? t("bez strojenia", "no pitch")
+              : `${params.oscBDetune > 0 ? "+" : ""}${Math.round(params.oscBDetune)} ct`}
           </span>
         </div>
       </div>
@@ -1365,6 +1450,21 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
             ? t("TRÓJKĄT", "TRIANGLE")
             : t("SINUS", "SINE"),
   }));
+  const oscillatorModes: { value: SynthOscillatorMode; label: string }[] = [
+    { value: "classic", label: t("Klasyczne", "Classic") },
+    { value: "wavetable", label: t("Tablica fal", "Wavetable") },
+    { value: "noise", label: t("Szum", "Noise") },
+  ];
+  const noiseOptions: { value: SynthNoiseProfile; label: string }[] = [
+    { value: "white", label: t("White · płaskie widmo", "White · flat spectrum") },
+    { value: "pink", label: t("Pink · naturalny balans", "Pink · balanced spectrum") },
+    { value: "brown", label: t("Brown · głęboki", "Brown · deep") },
+    { value: "blue", label: t("Blue · jasny", "Blue · bright") },
+    { value: "organ", label: t("Organ · miękki filtr", "Organ · mellow low-pass") },
+    { value: "arp", label: t("ARP · wyrazisty", "ARP · crisp vintage") },
+    { value: "jp", label: t("JP · przewiewny", "JP · airy, bright") },
+    { value: "juno", label: t("Juno · gładki", "Juno · smooth") },
+  ];
   const [params, setParams] = useState<SynthParams>(DEFAULT_SYNTH_PARAMS);
   const [preset, setPreset] = useState("init");
   const [userPresets, setUserPresets] = useState<UserSynthPreset[]>([]);
@@ -1414,6 +1514,8 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
           params: {
             filterEnabled: true,
             lfoEnabled: true,
+            noiseA: DEFAULT_SYNTH_PARAMS.noiseA,
+            noiseB: DEFAULT_SYNTH_PARAMS.noiseB,
             distortionEnabled: false,
             distortionAmount: DEFAULT_SYNTH_PARAMS.distortionAmount,
             chorusEnabled: false,
@@ -1999,17 +2101,20 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
       ({ id }) => !CLASSIC_WAVES.some((wave) => wave.value === id),
     ).map((table) => table.id);
     const classicWaves = CLASSIC_WAVES.map(({ value }) => value);
+    const noiseProfiles = SYNTH_NOISE_PROFILES.map(({ id }) => id);
     const filters: SynthFilterType[] = ["lowpass", "highpass", "bandpass"];
     const targets: SynthLfoTarget[] = ["pitch", "filter", "both"];
     const unisons: SynthUnison[] = [1, 2, 4, 6];
     const pick = <T,>(items: T[]): T => items[Math.floor(Math.random() * items.length)]!;
     setParams((previous) => ({
       ...previous,
-      oscillatorModeA: pick(["classic", "wavetable"]),
-      oscillatorModeB: pick(["classic", "wavetable"]),
+      oscillatorModeA: pick(["classic", "wavetable", "noise"]),
+      oscillatorModeB: pick(["classic", "wavetable", "noise"]),
       oscBEnabled: true,
       classicWaveA: pick(classicWaves),
       classicWaveB: pick(classicWaves),
+      noiseA: pick(noiseProfiles),
+      noiseB: pick(noiseProfiles),
       wavetableA: pick(tables),
       wavetableB: pick(tables),
       distortionEnabled: Math.random() < 0.5,
@@ -2147,10 +2252,10 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
             <ControlPanel title={t("Oscylator A", "Oscillator A")} eyebrow={t("Główny", "Primary")}>
               <div className="space-y-4">
                 <div
-                  className="grid grid-cols-2 gap-1 rounded-md border border-border bg-background p-1"
+                  className="grid grid-cols-3 gap-1 rounded-md border border-border bg-background p-1"
                   aria-label={t("Tryb fali oscylatora A", "Oscillator A waveform mode")}
                 >
-                  {(["classic", "wavetable"] as const).map((mode) => (
+                  {oscillatorModes.map(({ value: mode, label }) => (
                     <button
                       key={mode}
                       type="button"
@@ -2163,9 +2268,7 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {mode === "classic"
-                        ? t("Fala klasyczna", "Classic wave")
-                        : t("Tablica fal", "Wavetable")}
+                      {label}
                     </button>
                   ))}
                 </div>
@@ -2175,6 +2278,13 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                     value={params.classicWaveA}
                     options={classicWaveOptions}
                     onChange={(value) => update("classicWaveA", value)}
+                  />
+                ) : params.oscillatorModeA === "noise" ? (
+                  <SynthSelect<SynthNoiseProfile>
+                    label={t("Profil szumu", "Noise profile")}
+                    value={params.noiseA}
+                    options={noiseOptions}
+                    onChange={(value) => update("noiseA", value)}
                   />
                 ) : (
                   <>
@@ -2197,24 +2307,28 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                     />
                   </>
                 )}
-                <SynthSlider
-                  label={t("Faza", "Phase")}
-                  value={params.phaseA}
-                  min={0}
-                  max={360}
-                  step={1}
-                  display={`${Math.round(params.phaseA)}°`}
-                  onChange={(value) => update("phaseA", value)}
-                />
-                <SynthSlider
-                  label={t("Rozstrojenie", "Detune")}
-                  value={params.oscADetune}
-                  min={-100}
-                  max={100}
-                  step={1}
-                  display={`${params.oscADetune > 0 ? "+" : ""}${Math.round(params.oscADetune)} ct`}
-                  onChange={(value) => update("oscADetune", value)}
-                />
+                {params.oscillatorModeA !== "noise" && (
+                  <>
+                    <SynthSlider
+                      label={t("Faza", "Phase")}
+                      value={params.phaseA}
+                      min={0}
+                      max={360}
+                      step={1}
+                      display={`${Math.round(params.phaseA)}°`}
+                      onChange={(value) => update("phaseA", value)}
+                    />
+                    <SynthSlider
+                      label={t("Rozstrojenie", "Detune")}
+                      value={params.oscADetune}
+                      min={-100}
+                      max={100}
+                      step={1}
+                      display={`${params.oscADetune > 0 ? "+" : ""}${Math.round(params.oscADetune)} ct`}
+                      onChange={(value) => update("oscADetune", value)}
+                    />
+                  </>
+                )}
               </div>
             </ControlPanel>
             <ControlPanel title={t("Oscylator B", "Oscillator B")} eyebrow={t("Warstwa", "Layer")}>
@@ -2243,10 +2357,10 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                   )}
                 >
                   <div
-                    className="grid grid-cols-2 gap-1 rounded-md border border-border bg-background p-1"
+                    className="grid grid-cols-3 gap-1 rounded-md border border-border bg-background p-1"
                     aria-label={t("Tryb fali oscylatora B", "Oscillator B waveform mode")}
                   >
-                    {(["classic", "wavetable"] as const).map((mode) => (
+                    {oscillatorModes.map(({ value: mode, label }) => (
                       <button
                         key={mode}
                         type="button"
@@ -2259,9 +2373,7 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
-                        {mode === "classic"
-                          ? t("Fala klasyczna", "Classic wave")
-                          : t("Tablica fal", "Wavetable")}
+                        {label}
                       </button>
                     ))}
                   </div>
@@ -2271,6 +2383,13 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                       value={params.classicWaveB}
                       options={classicWaveOptions}
                       onChange={(value) => update("classicWaveB", value)}
+                    />
+                  ) : params.oscillatorModeB === "noise" ? (
+                    <SynthSelect<SynthNoiseProfile>
+                      label={t("Profil szumu", "Noise profile")}
+                      value={params.noiseB}
+                      options={noiseOptions}
+                      onChange={(value) => update("noiseB", value)}
                     />
                   ) : (
                     <>
@@ -2293,35 +2412,39 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                       />
                     </>
                   )}
-                  <SynthSlider
-                    label={t("Faza", "Phase")}
-                    value={params.phaseB}
-                    min={0}
-                    max={360}
-                    step={1}
-                    display={`${Math.round(params.phaseB)}°`}
-                    onChange={(value) => update("phaseB", value)}
-                  />
-                  <div className="grid grid-cols-2 gap-3">
-                    <SynthSlider
-                      label={t("Oktawa", "Octave")}
-                      value={params.oscBTranspose}
-                      min={-2}
-                      max={2}
-                      step={1}
-                      display={`${params.oscBTranspose > 0 ? "+" : ""}${params.oscBTranspose}`}
-                      onChange={(value) => update("oscBTranspose", value)}
-                    />
-                    <SynthSlider
-                      label={t("Dostrojenie", "Fine")}
-                      value={params.oscBDetune}
-                      min={-100}
-                      max={100}
-                      step={1}
-                      display={`${params.oscBDetune > 0 ? "+" : ""}${Math.round(params.oscBDetune)} ct`}
-                      onChange={(value) => update("oscBDetune", value)}
-                    />
-                  </div>
+                  {params.oscillatorModeB !== "noise" && (
+                    <>
+                      <SynthSlider
+                        label={t("Faza", "Phase")}
+                        value={params.phaseB}
+                        min={0}
+                        max={360}
+                        step={1}
+                        display={`${Math.round(params.phaseB)}°`}
+                        onChange={(value) => update("phaseB", value)}
+                      />
+                      <div className="grid grid-cols-2 gap-3">
+                        <SynthSlider
+                          label={t("Oktawa", "Octave")}
+                          value={params.oscBTranspose}
+                          min={-2}
+                          max={2}
+                          step={1}
+                          display={`${params.oscBTranspose > 0 ? "+" : ""}${params.oscBTranspose}`}
+                          onChange={(value) => update("oscBTranspose", value)}
+                        />
+                        <SynthSlider
+                          label={t("Dostrojenie", "Fine")}
+                          value={params.oscBDetune}
+                          min={-100}
+                          max={100}
+                          step={1}
+                          display={`${params.oscBDetune > 0 ? "+" : ""}${Math.round(params.oscBDetune)} ct`}
+                          onChange={(value) => update("oscBDetune", value)}
+                        />
+                      </div>
+                    </>
+                  )}
                   <SynthSlider
                     label={t("Balans A / B", "Blend A / B")}
                     value={params.oscMix}
@@ -2773,6 +2896,12 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                   ]}
                   onChange={(value) => update("lfoTarget", value)}
                 />
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t(
+                    "Wybierz Wysokość, aby LFO poruszało podglądem fal i modulowało dźwięk.",
+                    "Select Pitch to animate the wave displays and modulate the sound.",
+                  )}
+                </p>
                 <SynthSlider
                   label={t("Szybkość LFO", "LFO rate")}
                   value={params.lfoRate}

@@ -21,7 +21,7 @@ import {
 } from "./melody-plan";
 import {
   getLoopInstrumentLabel,
-  LOOP_INSTRUMENTS,
+  MIDI_SELECTABLE_INSTRUMENTS,
   loadLoopInstrument,
   type LoopInstrument,
   type LoopInstrumentSample,
@@ -35,6 +35,7 @@ export type LoopOptions = {
   key?: (typeof NOTE_NAMES)[number] | "random";
   mode?: MelodyPlan["mode"] | "random";
   instrument?: LoopInstrument | "random";
+  instrumentLabel?: string;
   style?: LoopStyle;
   plan?: MelodyPlan;
   trainingPatterns?: MidiTrainingPattern[];
@@ -53,7 +54,9 @@ export function generateMidiLoop(opts: LoopOptions = {}): GeneratedMidiLoop {
   const bars = clampBars(opts.bars ?? 8);
   const plan = opts.plan;
   const instrument =
-    opts.instrument === "random" ? choice(LOOP_INSTRUMENTS).id : (opts.instrument ?? "piano-deep");
+    opts.instrument === "random"
+      ? choice(MIDI_SELECTABLE_INSTRUMENTS).id
+      : (opts.instrument ?? "piano-deep");
   const rootIndex =
     opts.key === "random"
       ? randInt(0, 11)
@@ -105,7 +108,7 @@ export function generateMidiLoop(opts: LoopOptions = {}): GeneratedMidiLoop {
   const title = plan ? `${plan.title}` : styleTitle(style);
   const midi: MidiClip = { bpm, bars, swing, notes: midiNotes, instrument };
   return {
-    title: `${title} · ${getLoopInstrumentLabel(instrument)}`,
+    title: `${title} · ${opts.instrumentLabel ?? getLoopInstrumentLabel(instrument)}`,
     subtitle: scaleName,
     bpm,
     scale: scaleName,
@@ -123,6 +126,7 @@ export async function renderMidiPreview(
   try {
     instrumentSample = await loadLoopInstrument(instrument);
   } catch (error) {
+    if (instrument.startsWith("library:")) throw error;
     // A static host may omit an optional sample asset (for example when it
     // rejects filenames with spaces). MIDI export should still succeed, so
     // fall back to the built-in synth for the rendered preview.
@@ -384,11 +388,7 @@ function renderPlan(g: LoopCtx, plan: MelodyPlan): void {
 function renderChordBed(g: LoopCtx, style: LoopStyle): void {
   const progression = chordProgression(g);
   const chordLength =
-    style === "house"
-      ? 7
-      : style === "rnb" || style === "lofi" || style === "synthwave"
-        ? 11
-        : 14;
+    style === "house" ? 7 : style === "rnb" || style === "lofi" || style === "synthwave" ? 11 : 14;
   const includeSeventh = style === "rnb" || style === "lofi" || style === "synthwave";
 
   for (let bar = 0; bar * 16 < g.steps; bar++) {
@@ -397,8 +397,7 @@ function renderChordBed(g: LoopCtx, style: LoopStyle): void {
     const degrees = includeSeventh ? [0, 2, 4, 6] : [0, 2, 4];
     for (let index = 0; index < degrees.length; index++) {
       const pitch = scaleDegreeMidi(g.rootMidi, g.intervals, chordRoot + degrees[index]!, 1);
-      const velocity =
-        index === 0 ? 0.46 : includeSeventh && index === 3 ? 0.24 : 0.34;
+      const velocity = index === 0 ? 0.46 : includeSeventh && index === 3 ? 0.24 : 0.34;
       const duration = g.sixteenth * chordLength;
       recordMidiNote(g, start, pitch, duration, "chords", velocity, "lead");
       if (!g.midiOnly) {
@@ -520,7 +519,8 @@ function renderPhrasedLead(
         : rawMotifIndex % motif.length;
       let motifDegree = (motif[motifIndex] ?? 0) + variant.transpose;
       if (phraseBar === 2 && event === 0) motifDegree = Math.min(6, motifDegree + 1);
-      if (phraseBar === 3 && event === events.length - 2) motifDegree = Math.max(0, motifDegree - 1);
+      if (phraseBar === 3 && event === events.length - 2)
+        motifDegree = Math.max(0, motifDegree - 1);
       const targetDegree = chordRoot + motifDegree;
       const target = scaleDegreeMidi(g.rootMidi, g.intervals, targetDegree, 1);
       const isStrongBeat = offset % 4 === 0;
@@ -546,8 +546,11 @@ function renderPhrasedLead(
       const velocity =
         (offset % 4 === 0 ? (offset === 0 ? 0.95 : 0.78) : offset % 2 === 0 ? 0.64 : 0.48) *
         (phraseDynamics[phraseBar] ?? 1);
-      const gate =
-        cadence ? 1.28 : style === "rnb" || style === "pop" || style === "lofi" ? 0.94 : 0.84;
+      const gate = cadence
+        ? 1.28
+        : style === "rnb" || style === "pop" || style === "lofi"
+          ? 0.94
+          : 0.84;
       notes.push({ step, midi, velocity, gate });
       previousMidi = midi;
     }

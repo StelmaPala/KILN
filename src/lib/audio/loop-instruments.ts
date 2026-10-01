@@ -1,4 +1,5 @@
 import { getAudioContext } from "./engine";
+import { getStoredSample } from "./sample-storage";
 
 export const LOOP_INSTRUMENTS = [
   {
@@ -186,46 +187,233 @@ export const LOOP_INSTRUMENTS = [
   {
     id: "synth-dunes",
     label: "Dunes",
-    group: "Syntezatory Cymatics",
+    group: "Syntezatory",
     filename: "synth-dunes.wav",
     rootMidi: 72,
   },
   {
     id: "synth-funk",
     label: "Funk",
-    group: "Syntezatory Cymatics",
+    group: "Syntezatory",
     filename: "synth-funk.wav",
     rootMidi: 60,
   },
   {
     id: "synth-gold",
     label: "Gold",
-    group: "Syntezatory Cymatics",
+    group: "Syntezatory",
     filename: "synth-gold.wav",
     rootMidi: 60,
   },
   {
     id: "synth-snow-low",
     label: "Snow Low",
-    group: "Syntezatory Cymatics",
+    group: "Syntezatory",
     filename: "synth-snow-low.wav",
     rootMidi: 48,
   },
   {
     id: "synth-wind",
     label: "Wind",
-    group: "Syntezatory Cymatics",
+    group: "Syntezatory",
     filename: "synth-wind.wav",
     rootMidi: 72,
   },
+  {
+    id: "cymatics-bell-box",
+    label: "Bell Box",
+    group: "Dzwonki i perkusyjne",
+    filename: "BELL Box (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-bell-convex",
+    label: "Bell Convex",
+    group: "Dzwonki i perkusyjne",
+    filename: "BELL Convex (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-clean-guitar",
+    label: "Clean Guitar",
+    group: "Strunowe i szarpane",
+    filename: "INSTR Clean Guitar (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-crushed-nylon",
+    label: "Crushed Nylon",
+    group: "Strunowe i szarpane",
+    filename: "INSTR Crushed Nylon (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-desert",
+    label: "Desert",
+    group: "Strunowe i szarpane",
+    filename: "INSTR Desert (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-flute-1",
+    label: "Flute 1",
+    group: "Dęte i stroikowe",
+    filename: "INSTR Flute 1 (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-flute-2",
+    label: "Flute 2",
+    group: "Dęte i stroikowe",
+    filename: "INSTR Flute 2 (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-irritated-woodwind",
+    label: "Irritated Woodwind",
+    group: "Dęte i stroikowe",
+    filename: "INSTR Irritated Woodwind (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-koto",
+    label: "Koto",
+    group: "Strunowe i szarpane",
+    filename: "INSTR Koto (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-instr-leslie-guitar",
+    label: "Leslie Guitar",
+    group: "Strunowe i szarpane",
+    filename: "INSTR Leslie Guitar (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-keys-glass-piano",
+    label: "Glass Piano",
+    group: "Piano i klawisze",
+    filename: "KEYS Glass Piano (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-keys-hypercompressed-piano",
+    label: "Hypercompressed Piano",
+    group: "Piano i klawisze",
+    filename: "KEYS Hypercompressed Piano (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-keys-old-upright",
+    label: "Old Upright",
+    group: "Piano i klawisze",
+    filename: "KEYS Old Upright (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-keys-romance",
+    label: "Romance",
+    group: "Piano i klawisze",
+    filename: "KEYS Romance (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-keys-tone",
+    label: "Tone",
+    group: "Piano i klawisze",
+    filename: "KEYS Tone (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-lead-midnight-blue",
+    label: "Midnight Blue",
+    group: "Syntezatory",
+    filename: "LEAD Midnight Blue (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-lead-soaring",
+    label: "Soaring",
+    group: "Syntezatory",
+    filename: "LEAD Soaring (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-lead-submarine",
+    label: "Submarine",
+    group: "Syntezatory",
+    filename: "LEAD Submarine (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-pad-swarm",
+    label: "Swarm",
+    group: "Syntezatory",
+    filename: "PAD Swarm (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-pluck-angelic",
+    label: "Angelic",
+    group: "Pluck",
+    filename: "PLUCK Angelic (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-pluck-soft-simplicity",
+    label: "Soft Simplicity",
+    group: "Pluck",
+    filename: "PLUCK Soft Simplicity (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-pluck-water",
+    label: "Water",
+    group: "Pluck",
+    filename: "PLUCK Water (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-pluck-weird",
+    label: "Weird",
+    group: "Pluck",
+    filename: "PLUCK Weird (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-synth-sonar",
+    label: "Sonar",
+    group: "Syntezatory",
+    filename: "SYNTH Sonar (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-synth-washington-dc",
+    label: "Washington DC",
+    group: "Syntezatory",
+    filename: "SYNTH Washington DC (C).wav",
+    rootMidi: 60,
+  },
+  {
+    id: "cymatics-synth-wonky-tail",
+    label: "Wonky Tail",
+    group: "Syntezatory",
+    filename: "SYNTH Wonky Tail (C).wav",
+    rootMidi: 60,
+  },
 ] as const;
 
-export type LoopInstrument = (typeof LOOP_INSTRUMENTS)[number]["id"];
+export const MIDI_SELECTABLE_INSTRUMENTS = LOOP_INSTRUMENTS.filter(
+  (instrument) => instrument.id !== "synth",
+);
+
+export type LoopInstrument = (typeof LOOP_INSTRUMENTS)[number]["id"] | `library:${string}`;
 export type LoopInstrumentSample = { buffer: AudioBuffer; rootMidi: number };
 
 const decodedSamples = new Map<string, Promise<AudioBuffer>>();
 
 export function getLoopInstrumentLabel(instrument: LoopInstrument): string {
+  if (instrument.startsWith("library:")) return "Własna próbka z biblioteki";
   const preset = LOOP_INSTRUMENTS.find((item) => item.id === instrument);
   if (!preset) throw new Error(`Unknown loop instrument: ${instrument}`);
   return preset.label;
@@ -234,6 +422,15 @@ export function getLoopInstrumentLabel(instrument: LoopInstrument): string {
 export async function loadLoopInstrument(
   instrument: LoopInstrument,
 ): Promise<LoopInstrumentSample | null> {
+  if (instrument.startsWith("library:")) {
+    const sampleId = instrument.slice("library:".length);
+    if (!sampleId) throw new Error("Library instrument ID is missing.");
+    const record = await getStoredSample(sampleId);
+    if (!record) throw new Error(`Library instrument "${sampleId}" was not found.`);
+    const buffer = await getAudioContext().decodeAudioData(await record.audio.arrayBuffer());
+    return { buffer, rootMidi: 60 };
+  }
+
   const preset = LOOP_INSTRUMENTS.find((item) => item.id === instrument);
   if (!preset) throw new Error(`Unknown loop instrument: ${instrument}`);
   if (!preset.filename) return null;

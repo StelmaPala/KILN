@@ -4,6 +4,7 @@ import {
   makeDrive,
   metallicNoise,
   midiToFreq,
+  midiToName,
   rand,
   randInt,
   tone,
@@ -30,10 +31,11 @@ export type DrumType = (typeof DRUM_TYPES)[number]["id"];
 export async function generateDrum(type: DrumType): Promise<RenderedSample> {
   const long808 = type === "808" && Math.random() < 0.25;
   const duration = drumDuration(type, long808);
+  let pitchHz: number | null = null;
   const buffer = await renderSample(
     duration,
     (ctx, dest) => {
-      synthDrum(type, ctx, dest, 0, long808);
+      pitchHz = synthDrum(type, ctx, dest, 0, long808);
     },
     {
       masterGain: 0.58,
@@ -43,6 +45,7 @@ export async function generateDrum(type: DrumType): Promise<RenderedSample> {
   const label = DRUM_TYPES.find((d) => d.id === type)?.label ?? type;
   return wrapSample(buffer, {
     title: long808 ? "808 Long" : label,
+    subtitle: pitchHz ? midiToName(Math.round(69 + 12 * Math.log2(pitchHz / 440))) : "Atonal",
     filename: `kiln-${type}${long808 ? "-long" : ""}-${Math.floor(Math.random() * 0xffff)
       .toString(16)
       .padStart(4, "0")}.wav`,
@@ -84,7 +87,7 @@ function synthDrum(
   dest: AudioNode,
   t: number,
   long808 = false,
-): void {
+): number | null {
   switch (type) {
     case "kick":
       return kick(ctx, dest, t);
@@ -113,8 +116,9 @@ function synthDrum(
   }
 }
 
-function bass808(ctx: BaseAudioContext, dest: AudioNode, t: number, long = false): void {
-  const fundamental = midiToFreq(randInt(29, 34));
+function bass808(ctx: BaseAudioContext, dest: AudioNode, t: number, long = false): number {
+  const midi = randInt(29, 34);
+  const fundamental = midiToFreq(midi);
   const pitchDrop = rand(0.035, 0.075);
   const decay = long ? rand(0.58, 0.82) : rand(0.42, 0.68);
   const sustain = long ? rand(2.5, 3.9) : rand(0.45, 0.82);
@@ -145,9 +149,10 @@ function bass808(ctx: BaseAudioContext, dest: AudioNode, t: number, long = false
     peak: rand(0.18, 0.26),
     decay: rand(0.004, 0.009),
   });
+  return fundamental;
 }
 
-function perc(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function perc(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
   const base = rand(720, 1150);
   const bodyDecay = rand(0.045, 0.085);
   tone(ctx, dest, t, {
@@ -173,9 +178,10 @@ function perc(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: rand(0.12, 0.22),
     decay: rand(0.006, 0.012),
   });
+  return base;
 }
 
-function tom(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function tom(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
   const pitch = rand(90, 190);
   const decay = rand(0.2, 0.38);
   tone(ctx, dest, t, {
@@ -202,9 +208,10 @@ function tom(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: rand(0.16, 0.24),
     decay: rand(0.006, 0.014),
   });
+  return pitch;
 }
 
-function kick(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function kick(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
   const fundamental = rand(48, 60);
   const bodyDecay = rand(0.18, 0.3);
   tone(ctx, dest, t, {
@@ -231,9 +238,10 @@ function kick(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: rand(0.28, 0.4),
     decay: rand(0.004, 0.009),
   });
+  return fundamental;
 }
 
-function snare(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function snare(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
   const body = rand(175, 215);
   tone(ctx, dest, t, {
     type: "triangle",
@@ -265,9 +273,10 @@ function snare(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     decay: rand(0.11, 0.19),
     pan: rand(-0.08, 0.08),
   });
+  return body;
 }
 
-function clap(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function clap(ctx: BaseAudioContext, dest: AudioNode, t: number): null {
   const offsets = [0, rand(0.009, 0.012), rand(0.019, 0.025)];
   offsets.forEach((off, i) => {
     filteredNoise(ctx, dest, t + off, {
@@ -285,9 +294,10 @@ function clap(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: rand(0.12, 0.2),
     decay: rand(0.018, 0.035),
   });
+  return null;
 }
 
-function hat(ctx: BaseAudioContext, dest: AudioNode, t: number, mode: "closed" | "open"): void {
+function hat(ctx: BaseAudioContext, dest: AudioNode, t: number, mode: "closed" | "open"): null {
   const decay = mode === "closed" ? rand(0.035, 0.07) : rand(0.24, 0.44);
   const freqs =
     mode === "closed"
@@ -301,9 +311,10 @@ function hat(ctx: BaseAudioContext, dest: AudioNode, t: number, mode: "closed" |
     peak: mode === "closed" ? 0.15 : 0.18,
     decay: decay * 0.62,
   });
+  return null;
 }
 
-function crash(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function crash(ctx: BaseAudioContext, dest: AudioNode, t: number): null {
   const decay = rand(1.1, 1.75);
   const frequencies = [330, 510, 790, 1250, 1900, 2850, 4200, 6100, 8700, 11800].map(
     (freq) => freq * rand(0.965, 1.035),
@@ -323,9 +334,10 @@ function crash(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     decay,
     pan: 0.2,
   });
+  return null;
 }
 
-function zap(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function zap(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
   const start = rand(1400, 3200);
   const end = rand(80, 220);
   const decay = rand(0.12, 0.24);
@@ -350,12 +362,14 @@ function zap(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: 0.22,
     decay: decay * 0.8,
   });
+  return end;
 }
 
-function rim(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function rim(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
+  const frequency = rand(850, 1150);
   tone(ctx, dest, t, {
     type: "sine",
-    freq: rand(850, 1150),
+    freq: frequency,
     endFreq: rand(600, 780),
     pitchDecay: 0.012,
     peak: 0.46,
@@ -375,9 +389,10 @@ function rim(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: 0.28,
     decay: 0.012,
   });
+  return frequency;
 }
 
-function cowbell(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
+function cowbell(ctx: BaseAudioContext, dest: AudioNode, t: number): number {
   const f1 = rand(520, 560);
   const f2 = rand(780, 845);
   const decay = rand(0.32, 0.52);
@@ -411,4 +426,5 @@ function cowbell(ctx: BaseAudioContext, dest: AudioNode, t: number): void {
     peak: 0.08,
     decay: 0.04,
   });
+  return f1;
 }

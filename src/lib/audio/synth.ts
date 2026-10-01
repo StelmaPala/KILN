@@ -17,8 +17,10 @@ export type SynthWavetableId =
   | "metal"
   | "bell"
   | "noise";
-export type SynthOscillatorMode = "classic" | "wavetable";
 export type SynthClassicWaveform = "saw" | "square" | "triangle" | "sine";
+export type SynthNoiseProfile =
+  "white" | "pink" | "brown" | "blue" | "organ" | "arp" | "jp" | "juno";
+export type SynthOscillatorMode = "classic" | "wavetable" | "noise";
 export type SynthFilterType = "lowpass" | "ladder" | "highpass" | "bandpass";
 export type SynthLfoTarget = "pitch" | "filter" | "both";
 export type SynthUnison = 1 | 2 | 4 | 6;
@@ -30,6 +32,8 @@ export type SynthParams = {
   oscillatorModeB: SynthOscillatorMode;
   classicWaveA: SynthClassicWaveform;
   classicWaveB: SynthClassicWaveform;
+  noiseA: SynthNoiseProfile;
+  noiseB: SynthNoiseProfile;
   oscBEnabled: boolean;
   filterEnabled: boolean;
   lfoEnabled: boolean;
@@ -105,6 +109,17 @@ export const SYNTH_WAVETABLES: readonly { id: SynthWavetableId; label: string }[
   { id: "noise", label: "Harmonic Noise" },
 ];
 
+export const SYNTH_NOISE_PROFILES: readonly { id: SynthNoiseProfile; label: string }[] = [
+  { id: "white", label: "White" },
+  { id: "pink", label: "Pink" },
+  { id: "brown", label: "Brown" },
+  { id: "blue", label: "Blue" },
+  { id: "organ", label: "Organ" },
+  { id: "arp", label: "ARP" },
+  { id: "jp", label: "JP" },
+  { id: "juno", label: "Juno" },
+];
+
 const MAX_PARTIALS = 32;
 const TAU = Math.PI * 2;
 type WavetableFrame = Float32Array;
@@ -116,6 +131,81 @@ function clamp(value: number, min: number, max: number): number {
 function normaliseFrame(values: number[]): Float32Array {
   const peak = Math.max(...values.map((value) => Math.abs(value)), 0.001);
   return Float32Array.from(values, (value) => value / peak);
+}
+
+export function sampleNoise(
+  profile: SynthNoiseProfile,
+  points = 128,
+  sampleRate = 4096,
+  seed = 0x4b494c4e,
+): number[] {
+  let state = seed >>> 0;
+  let pink0 = 0;
+  let pink1 = 0;
+  let pink2 = 0;
+  let pink3 = 0;
+  let pink4 = 0;
+  let pink5 = 0;
+  let pink6 = 0;
+  let brown = 0;
+  let previousWhite = 0;
+  let low = 0;
+  let highLow = 0;
+  const lowPassCoefficient = 1 - Math.exp((-TAU * 3200) / sampleRate);
+  const highPassCoefficient = 1 - Math.exp((-TAU * 950) / sampleRate);
+  state ||= 1;
+  const values = new Array<number>(Math.max(1, points));
+  for (let index = 0; index < values.length; index += 1) {
+    state = (state ^ (state << 13)) >>> 0;
+    state = (state ^ (state >>> 17)) >>> 0;
+    state = (state ^ (state << 5)) >>> 0;
+    const white = (state / 4294967295) * 2 - 1;
+    pink0 = 0.99886 * pink0 + white * 0.0555179;
+    pink1 = 0.99332 * pink1 + white * 0.0750759;
+    pink2 = 0.969 * pink2 + white * 0.153852;
+    pink3 = 0.8665 * pink3 + white * 0.3104856;
+    pink4 = 0.55 * pink4 + white * 0.5329522;
+    pink5 = -0.7616 * pink5 - white * 0.016898;
+    const pinkValue =
+      (pink0 + pink1 + pink2 + pink3 + pink4 + pink5 + pink6 + white * 0.5362) * 0.11;
+    pink6 = white * 0.115926;
+    brown = (brown + 0.02 * white) / 1.02;
+    low += lowPassCoefficient * (white - low);
+    highLow += highPassCoefficient * (white - highLow);
+    const blue = white - previousWhite;
+    previousWhite = white;
+    let value: number;
+    switch (profile) {
+      case "white":
+        value = white;
+        break;
+      case "pink":
+        value = pinkValue;
+        break;
+      case "brown":
+        value = brown * 3.5;
+        break;
+      case "blue":
+        value = blue * 0.72;
+        break;
+      case "organ":
+        value = low * 1.45;
+        break;
+      case "arp":
+        value = (white * 0.36 + (white - highLow) * 0.64) * 0.82;
+        break;
+      case "jp":
+        value = (white * 0.58 + blue * 0.42) * 0.78;
+        break;
+      case "juno":
+        value = (pinkValue * 0.78 + (white - highLow) * 0.22) * 1.05;
+        break;
+    }
+    values[index] = value;
+  }
+  let peak = 0.001;
+  for (const value of values) peak = Math.max(peak, Math.abs(value));
+  return values.map((value) => value / peak);
 }
 
 function buildFrame(table: SynthWavetableId, position: number): WavetableFrame {
@@ -159,7 +249,8 @@ function buildFrame(table: SynthWavetableId, position: number): WavetableFrame {
         amplitude = harmonic === 1 ? 1.2 : 0;
         break;
       case "pulse":
-        amplitude = harmonic === 1 ? 1.1 : harmonic % 2 === 1 ? rollOff * (0.38 + brightness * 0.48) : 0;
+        amplitude =
+          harmonic === 1 ? 1.1 : harmonic % 2 === 1 ? rollOff * (0.38 + brightness * 0.48) : 0;
         break;
       case "brass":
         amplitude = odd ? rollOff * (1.15 + brightness * 0.65) : rollOff * 0.4;
@@ -169,7 +260,10 @@ function buildFrame(table: SynthWavetableId, position: number): WavetableFrame {
         amplitude = harmonic <= 12 ? (harmonic % 3 === 0 ? 0.56 : 1) / Math.sqrt(harmonic) : 0;
         break;
       case "reed":
-        amplitude = rollOff * (0.22 + Math.exp(-Math.pow((harmonic - (4 + brightness * 4)) / 2.4, 2)) * 1.8) * (odd ? 1 : 0.72);
+        amplitude =
+          rollOff *
+          (0.22 + Math.exp(-Math.pow((harmonic - (4 + brightness * 4)) / 2.4, 2)) * 1.8) *
+          (odd ? 1 : 0.72);
         break;
       case "metal":
         amplitude = harmonic === 1 ? 0.65 : 1 / Math.pow(harmonic, 0.6 + brightness * 0.3);
@@ -180,7 +274,7 @@ function buildFrame(table: SynthWavetableId, position: number): WavetableFrame {
         if (harmonic === 2 || harmonic === 5 || harmonic === 9) amplitude *= 1.8;
         break;
       case "noise":
-        amplitude = rollOff * (0.25 + (harmonic * 17) % 11 / 12);
+        amplitude = rollOff * (0.25 + ((harmonic * 17) % 11) / 12);
         break;
     }
     values.push(table === "triangle" ? amplitude : Math.max(0, amplitude));
@@ -189,7 +283,10 @@ function buildFrame(table: SynthWavetableId, position: number): WavetableFrame {
 }
 
 const WAVETABLE_FRAMES = new Map<SynthWavetableId, WavetableFrame[]>(
-  SYNTH_WAVETABLES.map(({ id }) => [id, [0, 0.33, 0.66, 1].map((position) => buildFrame(id, position))]),
+  SYNTH_WAVETABLES.map(({ id }) => [
+    id,
+    [0, 0.33, 0.66, 1].map((position) => buildFrame(id, position)),
+  ]),
 );
 
 function interpolatedFrame(table: SynthWavetableId, position: number): WavetableFrame {
@@ -201,7 +298,10 @@ function interpolatedFrame(table: SynthWavetableId, position: number): Wavetable
   const amount = scaled - lower;
   const first = frames[lower] ?? frames[0]!;
   const second = frames[upper] ?? first;
-  return Float32Array.from(first, (value, index) => value + ((second[index] ?? value) - value) * amount);
+  return Float32Array.from(
+    first,
+    (value, index) => value + ((second[index] ?? value) - value) * amount,
+  );
 }
 
 export function sampleWavetable(
@@ -210,11 +310,21 @@ export function sampleWavetable(
   points = 128,
   phaseDegrees = 0,
 ): number[] {
+  if (table === "saw" || table === "square" || table === "triangle" || table === "sine") {
+    const phaseOffset = clamp(phaseDegrees, 0, 360) / 360;
+    return Array.from({ length: points }, (_, point) => {
+      const phase = (point / points + phaseOffset) % 1;
+      if (table === "saw") return phase * 2 - 1;
+      if (table === "square") return phase < 0.5 ? 1 : -1;
+      if (table === "triangle") return 1 - 4 * Math.abs(phase - 0.5);
+      return Math.sin(phase * TAU);
+    });
+  }
   const frame = interpolatedFrame(table, position);
   const values: number[] = [];
-  const phaseOffset = clamp(phaseDegrees, 0, 360) / 360 * TAU;
+  const phaseOffset = (clamp(phaseDegrees, 0, 360) / 360) * TAU;
   for (let point = 0; point < points; point += 1) {
-    const phase = point / points * TAU + phaseOffset;
+    const phase = (point / points) * TAU + phaseOffset;
     let value = 0;
     for (let harmonic = 1; harmonic <= frame.length; harmonic += 1) {
       value += (frame[harmonic - 1] ?? 0) * Math.sin(phase * harmonic);
@@ -230,8 +340,8 @@ function midiToFrequency(midi: number): number {
 }
 
 type SynthVoiceLayer = {
-  oscillatorA: OscillatorNode;
-  oscillatorB: OscillatorNode;
+  oscillatorA: SynthOscillatorSource;
+  oscillatorB: SynthOscillatorSource;
   oscGainA: GainNode;
   oscGainB: GainNode;
   oscLevelA: GainNode;
@@ -244,6 +354,8 @@ type SynthVoiceLayer = {
   filterWet: GainNode;
   filterBypass: GainNode;
 };
+
+type SynthOscillatorSource = OscillatorNode | AudioBufferSourceNode;
 
 type SynthVoice = {
   midi: number;
@@ -258,6 +370,11 @@ type RecorderMessage = {
 };
 
 const recordingWorkletLoads = new WeakMap<AudioContext, Promise<void>>();
+const noiseBuffers = new WeakMap<AudioContext, Map<SynthNoiseProfile, AudioBuffer>>();
+
+function isPitchOscillator(source: SynthOscillatorSource): source is OscillatorNode {
+  return "setPeriodicWave" in source;
+}
 
 function loadRecordingWorklet(ctx: AudioContext): Promise<void> {
   const loaded = recordingWorkletLoads.get(ctx);
@@ -393,7 +510,8 @@ export class KilnSynthEngine {
   }
 
   async startRecording(): Promise<void> {
-    if (this.recordingStarting || this.recordingProcessor) throw new Error("Nagrywanie jest już aktywne.");
+    if (this.recordingStarting || this.recordingProcessor)
+      throw new Error("Nagrywanie jest już aktywne.");
     if (!this.ctx.audioWorklet) throw new Error("Ta przeglądarka nie obsługuje nagrywania audio.");
     this.recordingStarting = true;
     let processor: AudioWorkletNode | null = null;
@@ -441,7 +559,8 @@ export class KilnSynthEngine {
     this.clearRecordingNodes();
     const chunks = this.recordingChunks;
     this.recordingChunks = [];
-    if (chunks.length === 0) throw new Error("Nagranie jest puste. Zagraj kilka dźwięków i spróbuj ponownie.");
+    if (chunks.length === 0)
+      throw new Error("Nagranie jest puste. Zagraj kilka dźwięków i spróbuj ponownie.");
 
     const length = chunks.reduce((total, [left]) => total + left.length, 0);
     if (length === 0) throw new Error("Nie udało się przechwycić próbek audio.");
@@ -466,21 +585,49 @@ export class KilnSynthEngine {
     if (previous.distortionAmount !== params.distortionAmount) {
       this.distortion.curve = this.createDistortionCurve(params.distortionAmount);
     }
-    this.distortionDry.gain.setTargetAtTime(params.distortionEnabled ? 1 - params.distortionMix : 1, now, 0.02);
-    this.distortionWet.gain.setTargetAtTime(params.distortionEnabled ? params.distortionMix : 0, now, 0.02);
+    this.distortionDry.gain.setTargetAtTime(
+      params.distortionEnabled ? 1 - params.distortionMix : 1,
+      now,
+      0.02,
+    );
+    this.distortionWet.gain.setTargetAtTime(
+      params.distortionEnabled ? params.distortionMix : 0,
+      now,
+      0.02,
+    );
     this.chorusLfo.frequency.setTargetAtTime(params.chorusRate, now, 0.03);
-    this.chorusModulation.gain.setTargetAtTime(params.chorusEnabled ? params.chorusDepth * 0.004 : 0, now, 0.03);
+    this.chorusModulation.gain.setTargetAtTime(
+      params.chorusEnabled ? params.chorusDepth * 0.004 : 0,
+      now,
+      0.03,
+    );
     this.chorusDry.gain.setTargetAtTime(1, now, 0.02);
     this.chorusWet.gain.setTargetAtTime(params.chorusEnabled ? params.chorusMix : 0, now, 0.02);
     this.phaserLfo.frequency.setTargetAtTime(params.phaserRate, now, 0.03);
-    this.phaserModulation.gain.setTargetAtTime(params.phaserEnabled ? params.phaserDepth * 700 : 0, now, 0.03);
+    this.phaserModulation.gain.setTargetAtTime(
+      params.phaserEnabled ? params.phaserDepth * 700 : 0,
+      now,
+      0.03,
+    );
     this.phaserDry.gain.setTargetAtTime(1, now, 0.02);
     this.phaserWet.gain.setTargetAtTime(params.phaserEnabled ? params.phaserMix : 0, now, 0.02);
     this.delay.delayTime.setTargetAtTime(clamp(params.delayTime, 0.03, 1.1), now, 0.02);
     this.delayToneFilter.frequency.setTargetAtTime(600 + params.delayTone * 17_400, now, 0.02);
-    this.delayFeedback.gain.setTargetAtTime(params.delayEnabled ? clamp(params.delayFeedback, 0, 0.86) : 0, now, 0.02);
-    this.delayWet.gain.setTargetAtTime(params.delayEnabled ? clamp(params.delay, 0, 1) * 0.55 : 0, now, 0.02);
-    this.reverbWet.gain.setTargetAtTime(params.reverbEnabled ? clamp(params.space, 0, 1) * 0.5 : 0, now, 0.02);
+    this.delayFeedback.gain.setTargetAtTime(
+      params.delayEnabled ? clamp(params.delayFeedback, 0, 0.86) : 0,
+      now,
+      0.02,
+    );
+    this.delayWet.gain.setTargetAtTime(
+      params.delayEnabled ? clamp(params.delay, 0, 1) * 0.55 : 0,
+      now,
+      0.02,
+    );
+    this.reverbWet.gain.setTargetAtTime(
+      params.reverbEnabled ? clamp(params.space, 0, 1) * 0.5 : 0,
+      now,
+      0.02,
+    );
     this.reverbPreDelay.delayTime.setTargetAtTime(clamp(params.reverbPreDelay, 0, 0.25), now, 0.02);
     if (previous.reverbDecay !== params.reverbDecay || previous.reverbTone !== params.reverbTone) {
       if (this.reverbUpdateTimer !== null) globalThis.clearTimeout(this.reverbUpdateTimer);
@@ -500,7 +647,8 @@ export class KilnSynthEngine {
           previous.morphA !== params.morphA ||
           previous.phaseA !== params.phaseA
         ) {
-          layer.oscillatorA.setPeriodicWave(this.getOscillatorWave("A"));
+          if (isPitchOscillator(layer.oscillatorA))
+            this.applyOscillatorWave(layer.oscillatorA, "A");
         }
         if (
           previous.oscillatorModeB !== params.oscillatorModeB ||
@@ -509,10 +657,15 @@ export class KilnSynthEngine {
           previous.morphB !== params.morphB ||
           previous.phaseB !== params.phaseB
         ) {
-          layer.oscillatorB.setPeriodicWave(this.getOscillatorWave("B"));
+          if (isPitchOscillator(layer.oscillatorB))
+            this.applyOscillatorWave(layer.oscillatorB, "B");
         }
         layer.oscLevelA.gain.setTargetAtTime((1 - params.oscMix) * 0.72, now, 0.02);
-        layer.oscLevelB.gain.setTargetAtTime(params.oscBEnabled ? params.oscMix * 0.72 : 0, now, 0.02);
+        layer.oscLevelB.gain.setTargetAtTime(
+          params.oscBEnabled ? params.oscMix * 0.72 : 0,
+          now,
+          0.02,
+        );
         layer.filterWet.gain.setTargetAtTime(params.filterEnabled ? 1 : 0, now, 0.02);
         layer.filterBypass.gain.setTargetAtTime(params.filterEnabled ? 0 : 1, now, 0.02);
         layer.filter.type = params.filterType === "ladder" ? "lowpass" : params.filterType;
@@ -525,7 +678,9 @@ export class KilnSynthEngine {
           0.03,
         );
         layer.lfoFilter.gain.setTargetAtTime(
-          !params.lfoEnabled || !params.filterEnabled || params.lfoTarget === "pitch" ? 0 : params.lfoDepth * 4200,
+          !params.lfoEnabled || !params.filterEnabled || params.lfoTarget === "pitch"
+            ? 0
+            : params.lfoDepth * 4200,
           now,
           0.03,
         );
@@ -561,8 +716,8 @@ export class KilnSynthEngine {
     const unisonCount = this.params.unison;
     for (let index = 0; index < unisonCount; index += 1) {
       const spread = this.unisonSpread(index, unisonCount);
-      const oscillatorA = this.ctx.createOscillator();
-      const oscillatorB = this.ctx.createOscillator();
+      const oscillatorA = this.createOscillatorSource("A");
+      const oscillatorB = this.createOscillatorSource("B");
       const oscGainA = this.ctx.createGain();
       const oscGainB = this.ctx.createGain();
       const oscLevelA = this.ctx.createGain();
@@ -576,13 +731,16 @@ export class KilnSynthEngine {
       const lfoPitch = this.ctx.createGain();
       const lfoFilter = this.ctx.createGain();
 
-      oscillatorA.setPeriodicWave(this.getOscillatorWave("A"));
-      oscillatorB.setPeriodicWave(this.getOscillatorWave("B"));
       const frequency = midiToFrequency(midi);
-      oscillatorA.frequency.value = frequency;
-      oscillatorB.frequency.value = frequency;
-      oscillatorA.detune.value = this.params.oscADetune + spread + this.pitchBend * 200;
-      oscillatorB.detune.value = this.params.oscBTranspose * 100 + this.params.oscBDetune + spread + this.pitchBend * 200;
+      if (isPitchOscillator(oscillatorA)) {
+        oscillatorA.frequency.value = frequency;
+        oscillatorA.detune.value = this.params.oscADetune + spread + this.pitchBend * 200;
+      }
+      if (isPitchOscillator(oscillatorB)) {
+        oscillatorB.frequency.value = frequency;
+        oscillatorB.detune.value =
+          this.params.oscBTranspose * 100 + this.params.oscBDetune + spread + this.pitchBend * 200;
+      }
       oscLevelA.gain.value = (1 - this.params.oscMix) * 0.72;
       oscLevelB.gain.value = this.params.oscBEnabled ? this.params.oscMix * 0.72 : 0;
       filter.type = this.params.filterType === "ladder" ? "lowpass" : this.params.filterType;
@@ -613,16 +771,22 @@ export class KilnSynthEngine {
       filter.frequency.linearRampToValueAtTime(filterPeak, now + attack);
       filter.frequency.linearRampToValueAtTime(this.params.cutoff, now + attack + decay);
       lfo.frequency.value = this.params.lfoRate;
-      lfoPitch.gain.value = !this.params.lfoEnabled || this.params.lfoTarget === "filter" ? 0 : this.params.lfoDepth * 38;
-      lfoFilter.gain.value = !this.params.lfoEnabled || !this.params.filterEnabled || this.params.lfoTarget === "pitch" ? 0 : this.params.lfoDepth * 4200;
+      lfoPitch.gain.value =
+        !this.params.lfoEnabled || this.params.lfoTarget === "filter"
+          ? 0
+          : this.params.lfoDepth * 38;
+      lfoFilter.gain.value =
+        !this.params.lfoEnabled || !this.params.filterEnabled || this.params.lfoTarget === "pitch"
+          ? 0
+          : this.params.lfoDepth * 4200;
 
       oscillatorA.connect(oscGainA).connect(oscLevelA).connect(oscillatorMix);
       oscillatorB.connect(oscGainB).connect(oscLevelB).connect(oscillatorMix);
       oscillatorMix.connect(filter).connect(filterWet).connect(amp).connect(this.mix);
       oscillatorMix.connect(filterBypass).connect(amp);
       lfo.connect(lfoPitch);
-      lfoPitch.connect(oscillatorA.detune);
-      lfoPitch.connect(oscillatorB.detune);
+      if (isPitchOscillator(oscillatorA)) lfoPitch.connect(oscillatorA.detune);
+      if (isPitchOscillator(oscillatorB)) lfoPitch.connect(oscillatorB.detune);
       lfo.connect(lfoFilter).connect(filter.frequency);
       oscillatorA.start(now);
       oscillatorB.start(now);
@@ -656,8 +820,14 @@ export class KilnSynthEngine {
     this.pendingRelease.delete(midi);
     voice.released = true;
     const now = this.ctx.currentTime;
-    const releaseA = Math.max(0.025, releaseOverride ?? this.params.releaseA ?? this.params.release);
-    const releaseB = Math.max(0.025, releaseOverride ?? this.params.releaseB ?? this.params.release);
+    const releaseA = Math.max(
+      0.025,
+      releaseOverride ?? this.params.releaseA ?? this.params.release,
+    );
+    const releaseB = Math.max(
+      0.025,
+      releaseOverride ?? this.params.releaseB ?? this.params.release,
+    );
     for (const layer of voice.layers) {
       layer.oscGainA.gain.cancelScheduledValues(now);
       layer.oscGainA.gain.setValueAtTime(Math.max(0.001, layer.oscGainA.gain.value), now);
@@ -673,9 +843,12 @@ export class KilnSynthEngine {
         /* A voice may already be stopping during a fast retrigger. */
       }
     }
-    globalThis.setTimeout(() => {
-      if (this.voices.get(midi) === voice) this.voices.delete(midi);
-    }, (Math.max(releaseA, releaseB) + 0.12) * 1000);
+    globalThis.setTimeout(
+      () => {
+        if (this.voices.get(midi) === voice) this.voices.delete(midi);
+      },
+      (Math.max(releaseA, releaseB) + 0.12) * 1000,
+    );
   }
 
   stopAll(): void {
@@ -739,11 +912,70 @@ export class KilnSynthEngine {
   private getOscillatorWave(oscillator: "A" | "B"): PeriodicWave {
     const isA = oscillator === "A";
     const table = isA
-      ? this.params.oscillatorModeA === "classic" ? this.params.classicWaveA : this.params.wavetableA
-      : this.params.oscillatorModeB === "classic" ? this.params.classicWaveB : this.params.wavetableB;
+      ? this.params.oscillatorModeA === "classic"
+        ? this.params.classicWaveA
+        : this.params.wavetableA
+      : this.params.oscillatorModeB === "classic"
+        ? this.params.classicWaveB
+        : this.params.wavetableB;
     const position = isA ? this.params.morphA : this.params.morphB;
     const phase = isA ? this.params.phaseA : this.params.phaseB;
     return this.getWave(table, position, phase);
+  }
+
+  private getNoiseBuffer(profile: SynthNoiseProfile): AudioBuffer {
+    let buffers = noiseBuffers.get(this.ctx);
+    if (!buffers) {
+      buffers = new Map();
+      noiseBuffers.set(this.ctx, buffers);
+    }
+    const cached = buffers.get(profile);
+    if (cached) return cached;
+    const sampleCount = Math.floor(this.ctx.sampleRate * 2);
+    const samples = sampleNoise(
+      profile,
+      sampleCount,
+      this.ctx.sampleRate,
+      Math.floor(Math.random() * 0xffffffff),
+    );
+    const buffer = this.ctx.createBuffer(1, sampleCount, this.ctx.sampleRate);
+    buffer.copyToChannel(Float32Array.from(samples), 0);
+    buffers.set(profile, buffer);
+    return buffer;
+  }
+
+  private createOscillatorSource(which: "A" | "B"): SynthOscillatorSource {
+    const isA = which === "A";
+    const mode = isA ? this.params.oscillatorModeA : this.params.oscillatorModeB;
+    if (mode === "noise") {
+      const source = this.ctx.createBufferSource();
+      source.buffer = this.getNoiseBuffer(isA ? this.params.noiseA : this.params.noiseB);
+      source.loop = true;
+      return source;
+    }
+    const oscillator = this.ctx.createOscillator();
+    this.applyOscillatorWave(oscillator, which);
+    return oscillator;
+  }
+
+  private applyOscillatorWave(oscillator: OscillatorNode, which: "A" | "B"): void {
+    const isA = which === "A";
+    const mode = isA ? this.params.oscillatorModeA : this.params.oscillatorModeB;
+    if (mode === "noise") return;
+    const phase = isA ? this.params.phaseA : this.params.phaseB;
+    if (mode === "classic" && Math.abs(phase % 360) < 0.001) {
+      const wave = isA ? this.params.classicWaveA : this.params.classicWaveB;
+      oscillator.type =
+        wave === "saw"
+          ? "sawtooth"
+          : wave === "square"
+            ? "square"
+            : wave === "triangle"
+              ? "triangle"
+              : "sine";
+      return;
+    }
+    oscillator.setPeriodicWave(this.getOscillatorWave(which));
   }
 
   private createDistortionCurve(amount: number): Float32Array<ArrayBuffer> {
@@ -758,7 +990,7 @@ export class KilnSynthEngine {
   }
 
   private getWave(table: SynthWavetableId, position: number, phaseDegrees: number): PeriodicWave {
-    const phase = clamp(phaseDegrees, 0, 360) / 360 * TAU;
+    const phase = (clamp(phaseDegrees, 0, 360) / 360) * TAU;
     const key = `${table}:${position.toFixed(3)}:${phaseDegrees.toFixed(1)}`;
     const existing = this.waves.get(key);
     if (existing) return existing;
@@ -781,15 +1013,24 @@ export class KilnSynthEngine {
     return (index / (count - 1) - 0.5) * this.params.unisonDetune;
   }
 
-  private applyPitchDetune(layer: SynthVoiceLayer, index: number, count: number, now: number): void {
+  private applyPitchDetune(
+    layer: SynthVoiceLayer,
+    index: number,
+    count: number,
+    now: number,
+  ): void {
     const spread = this.unisonSpread(index, count);
     const bend = this.pitchBend * 200;
-    layer.oscillatorA.detune.setTargetAtTime(this.params.oscADetune + spread + bend, now, 0.02);
-    layer.oscillatorB.detune.setTargetAtTime(
-      this.params.oscBTranspose * 100 + this.params.oscBDetune + spread + bend,
-      now,
-      0.02,
-    );
+    if (isPitchOscillator(layer.oscillatorA)) {
+      layer.oscillatorA.detune.setTargetAtTime(this.params.oscADetune + spread + bend, now, 0.02);
+    }
+    if (isPitchOscillator(layer.oscillatorB)) {
+      layer.oscillatorB.detune.setTargetAtTime(
+        this.params.oscBTranspose * 100 + this.params.oscBDetune + spread + bend,
+        now,
+        0.02,
+      );
+    }
   }
 
   private filterStartFrequency(): number {

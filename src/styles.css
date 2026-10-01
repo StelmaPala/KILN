@@ -32,6 +32,155 @@
   --shadow-card: 0 1px 0 rgba(241, 236, 228, 0.04), 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
+html[data-appearance="ember"] {
+  color-scheme: dark;
+  --color-background: #100c0a;
+  --color-foreground: #f5e9dd;
+  --color-card: #1c1511;
+  --color-card-foreground: #f5e9dd;
+  --color-muted: #261b15;
+  --color-muted-foreground: #b39b88;
+  --color-primary: #f29a55;
+  --color-primary-foreground: #1b1009;
+  --color-secondary: #291d16;
+  --color-secondary-foreground: #f5e9dd;
+  --color-accent: #38251a;
+  --color-accent-foreground: #fff3e6;
+  --color-border: #473023;
+  --color-ring: #f29a55;
+  --color-wave: #ffba78;
+  --color-destructive: #cb5d4d;
+  --color-well: #0b0807;
+}
+
+html[data-appearance="daylight"] {
+  color-scheme: light;
+  --color-background: #f1eee8;
+  --color-foreground: #24211d;
+  --color-card: #fbf9f4;
+  --color-card-foreground: #24211d;
+  --color-muted: #e6e1d8;
+  --color-muted-foreground: #70695f;
+  --color-primary: #9f4e2c;
+  --color-primary-foreground: #fffaf4;
+  --color-secondary: #e8e2d8;
+  --color-secondary-foreground: #29241f;
+  --color-accent: #ddd4c8;
+  --color-accent-foreground: #24211d;
+  --color-border: #d2c9bc;
+  --color-ring: #a95531;
+  --color-wave: #a95531;
+  --color-destructive: #b84232;
+  --color-well: #e9e4dc;
+  --shadow-card: 0 1px 0 rgba(48, 38, 28, 0.05), 0 12px 32px rgba(48, 38, 28, 0.08);
+}
+
+html[data-appearance="acidtrip"] {
+  color-scheme: dark;
+  --color-background: #18002a;
+  --color-foreground: #fff4ff;
+  --color-card: #2b0642;
+  --color-card-foreground: #fff4ff;
+  --color-muted: #35114d;
+  --color-muted-foreground: #d5a6e8;
+  --color-primary: #d9ff00;
+  --color-primary-foreground: #1b0027;
+  --color-secondary: #ff39b7;
+  --color-secondary-foreground: #230021;
+  --color-accent: #00f5d4;
+  --color-accent-foreground: #09272a;
+  --color-border: #9e5cce;
+  --color-ring: #d9ff00;
+  --color-wave: #d9ff00;
+  --color-destructive: #ff526a;
+  --color-well: #11001e;
+  --font-sans: "Trebuchet MS", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Arial Black", "Syne", ui-sans-serif, system-ui, sans-serif;
+  --radius-sm: 999px;
+  --radius-md: 1rem;
+  --radius-lg: 1.25rem;
+  --radius-xl: 1.75rem;
+  --radius-2xl: 2rem;
+  --shadow-card: 5px 5px 0 #741bc2, 0 14px 36px rgba(9, 0, 18, 0.38);
+  background-color: var(--color-background);
+  background-image:
+    radial-gradient(ellipse at 8% 12%, rgba(255, 57, 183, 0.22), transparent 29rem),
+    radial-gradient(ellipse at 94% 8%, rgba(0, 245, 212, 0.17), transparent 25rem),
+    radial-gradient(ellipse at 72% 92%, rgba(217, 255, 0, 0.12), transparent 32rem);
+  background-attachment: fixed;
+}
+
+html[data-appearance="acidtrip"] body,
+html[data-appearance="acidtrip"] .min-h-dvh.bg-background {
+  background-color: transparent;
+}
+
+html[data-appearance="acidtrip"] h1 {
+  color: var(--color-primary);
+  text-shadow: 3px 3px 0 #ff39b7;
+  letter-spacing: 0.04em;
+}
+
+html[data-appearance="acidtrip"] button:not(:disabled) {
+  border-radius: 999px;
+  border-width: 2px;
+  border-color: var(--color-border);
+  box-shadow: 3px 3px 0 rgba(0, 245, 212, 0.55);
+  font-weight: 700;
+  transition:
+    transform 160ms ease,
+    box-shadow 160ms ease,
+    background-color 160ms ease;
+}
+
+html[data-appearance="acidtrip"] button:not(:disabled):hover {
+  transform: translate(-2px, -2px) rotate(-1deg);
+  box-shadow: 5px 5px 0 #ff39b7;
+}
+
+html[data-appearance="acidtrip"] [role="tablist"] {
+  border: 2px solid #9e5cce;
+  border-radius: 1.25rem 0.5rem 1.25rem 0.5rem;
+  background-color: rgba(53, 17, 77, 0.9);
+}
+
+html[data-appearance="acidtrip"] [role="tab"][data-state="active"] {
+  border-radius: 999px;
+  background-color: var(--color-primary);
+  color: var(--color-primary-foreground);
+  box-shadow: 3px 3px 0 #ff39b7;
+}
+
+html[data-appearance="acidtrip"] div[class~="bg-card"] {
+  border-width: 2px;
+  border-radius: 1.4rem 0.45rem 1.4rem 0.45rem;
+}
+
+html[data-appearance="acidtrip"] input:not([type="range"]),
+html[data-appearance="acidtrip"] select,
+html[data-appearance="acidtrip"] textarea {
+  border-width: 2px;
+  border-radius: 0.9rem 0.35rem 0.9rem 0.35rem;
+}
+
+html[data-appearance="acidtrip"] input[type="range"] {
+  accent-color: var(--color-secondary);
+}
+
+@media (max-width: 640px) {
+  html[data-appearance="acidtrip"] [role="tablist"] {
+    height: auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  html[data-appearance="acidtrip"] [role="tablist"] [role="tab"] {
+    min-width: 0;
+    padding-inline: 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.1;
+  }
+}
+
 @layer base {
   html {
     -webkit-font-smoothing: antialiased;

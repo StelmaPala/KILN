@@ -232,6 +232,18 @@ export async function getStoredSamples(): Promise<StoredSampleRecord[]> {
   return records.sort((a, b) => b.createdAt - a.createdAt);
 }
 
+export async function getStoredSample(id: string): Promise<StoredSampleRecord | undefined> {
+  const database = await openDatabase();
+  return new Promise<StoredSampleRecord | undefined>((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, "readonly");
+    const request = transaction.objectStore(STORE_NAME).get(id) as IDBRequest<
+      StoredSampleRecord | undefined
+    >;
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Unable to read stored sample."));
+  });
+}
+
 export async function deleteStoredSample(id: string): Promise<void> {
   const database = await openDatabase();
   await new Promise<void>((resolve, reject) => {

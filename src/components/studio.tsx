@@ -12,14 +12,20 @@ import {
 import {
   AudioLines,
   Combine,
+  Flame,
   HardDrive,
   Languages,
   LoaderCircle,
+  Moon,
+  Play,
   RefreshCw,
+  Search,
   Sparkles,
+  Sun,
   Trash2,
   Upload,
   Waves,
+  X,
 } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { KilnMark } from "@/components/kiln-mark";
@@ -45,7 +51,8 @@ import { generateMidiLoop, renderMidiPreview } from "@/lib/audio/loops";
 import { downloadMidiClip, type MidiClip } from "@/lib/audio/midi-file";
 import {
   getLoopInstrumentLabel,
-  LOOP_INSTRUMENTS,
+  loadLoopInstrument,
+  MIDI_SELECTABLE_INSTRUMENTS,
   type LoopInstrument,
 } from "@/lib/audio/loop-instruments";
 import {
@@ -54,7 +61,7 @@ import {
   type LoopStyleSelection,
   type MelodyPlan,
 } from "@/lib/audio/melody-plan";
-import { NOTE_NAMES } from "@/lib/audio/dsp";
+import { extractPeaks, NOTE_NAMES } from "@/lib/audio/dsp";
 import type { MidiTrainingPattern } from "@/lib/audio/midi-training";
 import { combineSamples, type CombineSource } from "@/lib/audio/combine";
 import {
@@ -111,7 +118,9 @@ const ONESHOT_SLOTS: Slot[] = Array.from({ length: ONESHOT_TYPES.length }, (_, i
 const LOOP_SLOTS: Slot[] = [0, 1, 2].map((i) => makeSlot(`loop-${i}`, "Klip MIDI"));
 
 export function Studio() {
-  const { language, setLanguage, t } = useI18n();
+  const { language, setLanguage, appearance, setAppearance, t } = useI18n();
+  const translateRef = useRef(t);
+  translateRef.current = t;
   const [drums, setDrums] = useState<Slot[]>(DRUM_SLOTS);
   const [oneshots, setOneshots] = useState<Slot[]>(ONESHOT_SLOTS);
   const [loops, setLoops] = useState<Slot[]>(LOOP_SLOTS);
@@ -119,11 +128,11 @@ export function Studio() {
   const [progress, setProgress] = useState(0);
   const [bars, setBars] = useState(8);
   const [loopBpm, setLoopBpm] = useState(120);
-  const [loopKey, setLoopKey] = useState<LoopKeySelection>("C");
-  const [loopMode, setLoopMode] = useState<LoopModeSelection>("Minor");
+  const [loopKey, setLoopKey] = useState<LoopKeySelection>("random");
+  const [loopMode, setLoopMode] = useState<LoopModeSelection>("random");
   const [loopStyle, setLoopStyle] = useState<LoopStyleSelection>("random");
   const [midiPreviewInstrument, setMidiPreviewInstrument] =
-    useState<LoopInstrumentSelection>("piano-deep");
+    useState<LoopInstrumentSelection>("random");
   const [midiPreviewBusyId, setMidiPreviewBusyId] = useState<string | null>(null);
   const [midiTrainingPatterns, setMidiTrainingPatterns] = useState<MidiTrainingPattern[]>([]);
   const [storedSamples, setStoredSamples] = useState<StoredSample[]>([]);
@@ -149,6 +158,7 @@ export function Studio() {
   const playingIdRef = useRef<string | null>(null);
   const combineFileInputRef = useRef<HTMLInputElement>(null);
   const libraryFileInputRef = useRef<HTMLInputElement>(null);
+  const storedSamplesRef = useRef(storedSamples);
   const savedSampleStorageIds = useRef(new Map<string, string>());
   const savingSampleIdsRef = useRef(new Set<string>());
   const barsRef = useRef(bars);
@@ -161,6 +171,7 @@ export function Studio() {
     trainingPatterns: midiTrainingPatterns,
   });
   barsRef.current = bars;
+  storedSamplesRef.current = storedSamples;
   playingIdRef.current = playingId;
   loopSettingsRef.current = {
     bpm: loopBpm,
@@ -458,11 +469,13 @@ export function Studio() {
       } catch (err) {
         if (genTick.current.get(id) !== tick) return;
         applySlot(setter, id, { generating: false });
-        toast.error(t("Nie udało się wypalić próbki.", "Couldn't render the sample."));
+        toast.error(
+          translateRef.current("Nie udało się wypalić próbki.", "Couldn't render the sample."),
+        );
         console.error(err);
       }
     },
-    [applySlot, stopActivePlayback, t],
+    [applySlot, stopActivePlayback],
   );
 
   const generateDrumSlot = useCallback(
@@ -491,6 +504,16 @@ export function Studio() {
     (id: string, plan?: MelodyPlan) => {
       stopActivePlayback();
       const settings = loopSettingsRef.current;
+      const selectedLibrarySample = settings.instrument.startsWith("library:")
+        ? storedSamplesRef.current.find(
+            (sample) => `library:${sample.storageId}` === settings.instrument,
+          )
+        : undefined;
+      const instrumentLabel =
+        selectedLibrarySample?.title ??
+        (settings.instrument === "random"
+          ? undefined
+          : getLoopInstrumentLabel(settings.instrument));
       const tick = (genTick.current.get(id) ?? 0) + 1;
       genTick.current.set(id, tick);
       applySlot(setLoops, id, { generating: true });
@@ -501,6 +524,7 @@ export function Studio() {
           key: settings.key,
           mode: settings.mode,
           instrument: settings.instrument,
+          instrumentLabel,
           style: settings.style === "random" ? undefined : settings.style,
           plan,
           trainingPatterns: settings.trainingPatterns,
@@ -523,7 +547,7 @@ export function Studio() {
           category: `MIDI · ${
             settings.instrument === "random"
               ? "losowy instrument"
-              : getLoopInstrumentLabel(settings.instrument)
+              : (selectedLibrarySample?.title ?? getLoopInstrumentLabel(settings.instrument))
           }`,
           peaks: [],
           duration: 0,
@@ -533,12 +557,14 @@ export function Studio() {
       } catch (error) {
         if (genTick.current.get(id) !== tick) return Promise.resolve();
         applySlot(setLoops, id, { generating: false });
-        toast.error(t("Nie udało się wygenerować MIDI.", "Couldn't generate MIDI."));
+        toast.error(
+          translateRef.current("Nie udało się wygenerować MIDI.", "Couldn't generate MIDI."),
+        );
         console.error(error);
       }
       return Promise.resolve();
     },
-    [applySlot, stopActivePlayback, t],
+    [applySlot, stopActivePlayback],
   );
 
   const handleCombineUpload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -1010,18 +1036,77 @@ export function Studio() {
               </div>
             </div>
             <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between lg:justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="self-start font-mono"
-                onClick={() => setLanguage(language === "pl" ? "en" : "pl")}
-                aria-label={t("Zmień język na angielski", "Switch language to Polish")}
-                title={t("Zmień język na angielski", "Switch language to Polish")}
-              >
-                <Languages />
-                {language === "pl" ? "EN" : "PL"}
-              </Button>
+              <div className="flex items-center gap-2 self-start">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="font-mono"
+                  onClick={() => setLanguage(language === "pl" ? "en" : "pl")}
+                  aria-label={t("Zmień język na angielski", "Switch language to Polish")}
+                  title={t("Zmień język na angielski", "Switch language to Polish")}
+                >
+                  <Languages />
+                  {language === "pl" ? "EN" : "PL"}
+                </Button>
+                <div
+                  className="flex items-center gap-1 rounded-md border border-border bg-card p-1"
+                  role="group"
+                  aria-label={t("Wygląd strony", "Page appearance")}
+                >
+                  <Button
+                    type="button"
+                    variant={appearance === "kiln" ? "secondary" : "ghost"}
+                    size="icon"
+                    className="size-8"
+                    onClick={() => setAppearance("kiln")}
+                    aria-label={t("Wygląd KILN", "KILN appearance")}
+                    aria-pressed={appearance === "kiln"}
+                    title={t("KILN · ciemny i neutralny", "KILN · dark and neutral")}
+                  >
+                    <Moon />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={appearance === "ember" ? "secondary" : "ghost"}
+                    size="icon"
+                    className="size-8"
+                    onClick={() => setAppearance("ember")}
+                    aria-label={t("Wygląd Żar", "Ember appearance")}
+                    aria-pressed={appearance === "ember"}
+                    title={t("Żar · ciepłe akcenty", "Ember · warm accents")}
+                  >
+                    <Flame />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={appearance === "daylight" ? "secondary" : "ghost"}
+                    size="icon"
+                    className="size-8"
+                    onClick={() => setAppearance("daylight")}
+                    aria-label={t("Wygląd Jasny", "Daylight appearance")}
+                    aria-pressed={appearance === "daylight"}
+                    title={t("Jasny · ciepły motyw", "Daylight · warm light theme")}
+                  >
+                    <Sun />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={appearance === "acidtrip" ? "secondary" : "ghost"}
+                    size="icon"
+                    className="size-8"
+                    onClick={() => setAppearance("acidtrip")}
+                    aria-label={t("Wygląd Odlot", "Freakout appearance")}
+                    aria-pressed={appearance === "acidtrip"}
+                    title={t(
+                      "Odlot · neonowe kolory i zwariowane kształty",
+                      "Freakout · neon colors and wild shapes",
+                    )}
+                  >
+                    <Sparkles />
+                  </Button>
+                </div>
+              </div>
               <LiveScope className="w-full lg:w-72" />
             </div>
           </div>
@@ -1147,6 +1232,8 @@ export function Studio() {
                   onModeChange={setLoopMode}
                   instrument={midiPreviewInstrument}
                   onInstrumentChange={setMidiPreviewInstrument}
+                  librarySamples={storedSamples}
+                  libraryLoading={storageLoading}
                   style={loopStyle}
                   onStyleChange={setLoopStyle}
                   t={t}
@@ -1631,7 +1718,7 @@ function translateInstrumentGroup(
     "Strunowe i szarpane": "Strings & Plucked",
     "Dęte i stroikowe": "Wind & Reeds",
     "Dzwonki i perkusyjne": "Bells & Percussion",
-    "Syntezatory Cymatics": "Cymatics Synths",
+    Syntezatory: "Synthesizers",
   };
   return t(group, translations[group] ?? group);
 }
@@ -1712,6 +1799,8 @@ function LoopPitchControl({
   onModeChange,
   instrument,
   onInstrumentChange,
+  librarySamples,
+  libraryLoading,
   style,
   onStyleChange,
   t,
@@ -1724,10 +1813,21 @@ function LoopPitchControl({
   onModeChange: (next: LoopModeSelection) => void;
   instrument: LoopInstrumentSelection;
   onInstrumentChange: (next: LoopInstrumentSelection) => void;
+  librarySamples: StoredSample[];
+  libraryLoading: boolean;
   style: LoopStyleSelection;
   onStyleChange: (next: LoopStyleSelection) => void;
   t: (polish: string, english: string) => string;
 }) {
+  const [instrumentPickerOpen, setInstrumentPickerOpen] = useState(false);
+  const currentInstrumentLabel =
+    instrument === "random"
+      ? t("Losowo", "Random")
+      : instrument.startsWith("library:")
+        ? (librarySamples.find((sample) => `library:${sample.storageId}` === instrument)?.title ??
+          t("Brak próbki w bibliotece", "Library sample unavailable"))
+        : translateInstrumentLabel(getLoopInstrumentLabel(instrument), t);
+
   return (
     <div className="rounded-xl border border-border bg-card p-4">
       <div className="mb-1 flex items-baseline justify-between gap-3">
@@ -1787,27 +1887,22 @@ function LoopPitchControl({
           </select>
         </div>
         <div className="col-span-2 min-w-0 sm:col-span-1">
-          <label htmlFor="loop-instrument" className="mb-1 block text-sm text-muted-foreground">
+          <span className="mb-1 block text-sm text-muted-foreground">
             {t("Instrument MIDI", "MIDI instrument")}
-          </label>
-          <select
-            id="loop-instrument"
-            value={instrument}
-            onChange={(event) => onInstrumentChange(event.target.value as LoopInstrumentSelection)}
-            className="h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-            aria-label={t("Instrument MIDI", "MIDI instrument")}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setInstrumentPickerOpen(true)}
+            className="h-11 w-full justify-between gap-2 px-3 text-left font-normal"
+            aria-label={t(
+              `Wybierz instrument MIDI. Aktualnie: ${currentInstrumentLabel}`,
+              `Choose MIDI instrument. Current: ${currentInstrumentLabel}`,
+            )}
           >
-            <option value="random">{t("Losowo", "Random")}</option>
-            {Array.from(new Set(LOOP_INSTRUMENTS.map((item) => item.group))).map((group) => (
-              <optgroup key={group} label={translateInstrumentGroup(group, t)}>
-                {LOOP_INSTRUMENTS.filter((item) => item.group === group).map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {translateInstrumentLabel(item.label, t)}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+            <span className="truncate">{currentInstrumentLabel}</span>
+            <Waves className="size-4 shrink-0 text-muted-foreground" />
+          </Button>
         </div>
       </div>
       <div className="mt-3 min-w-0">
@@ -1829,6 +1924,388 @@ function LoopPitchControl({
           ))}
         </select>
       </div>
+      <MidiInstrumentPicker
+        open={instrumentPickerOpen}
+        onOpenChange={setInstrumentPickerOpen}
+        value={instrument}
+        onSelect={onInstrumentChange}
+        librarySamples={librarySamples}
+        libraryLoading={libraryLoading}
+        t={t}
+      />
     </div>
+  );
+}
+
+type InstrumentChoice = {
+  id: LoopInstrumentSelection;
+  label: string;
+  group: string;
+};
+
+function MidiInstrumentPicker({
+  open,
+  onOpenChange,
+  value,
+  onSelect,
+  librarySamples,
+  libraryLoading,
+  t,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  value: LoopInstrumentSelection;
+  onSelect: (instrument: LoopInstrumentSelection) => void;
+  librarySamples: StoredSample[];
+  libraryLoading: boolean;
+  t: (polish: string, english: string) => string;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [selected, setSelected] = useState<LoopInstrumentSelection>(value);
+  const [query, setQuery] = useState("");
+  const [groupFilter, setGroupFilter] = useState("all");
+  const [sortOrder, setSortOrder] = useState<"name" | "group" | "newest">("name");
+  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState<{ buffer: AudioBuffer; peaks: number[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const loadId = useRef(0);
+
+  const choices = useMemo<InstrumentChoice[]>(
+    () => [
+      { id: "random", label: t("Losowo", "Random"), group: t("Losowo", "Random") },
+      ...MIDI_SELECTABLE_INSTRUMENTS.map((item) => ({
+        id: item.id,
+        label: translateInstrumentLabel(item.label, t),
+        group: translateInstrumentGroup(item.group, t),
+      })),
+      ...librarySamples.map((sample) => ({
+        id: `library:${sample.storageId}` as `library:${string}`,
+        label: sample.title,
+        group: t("Moja biblioteka", "My library"),
+      })),
+    ],
+    [librarySamples, t],
+  );
+  const groups = useMemo(
+    () => [...new Set(choices.filter((item) => item.id !== "random").map((item) => item.group))],
+    [choices],
+  );
+  const filteredChoices = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return choices
+      .filter((item) => {
+        if (groupFilter !== "all" && item.group !== groupFilter) return false;
+        return (
+          !needle ||
+          item.label.toLocaleLowerCase().includes(needle) ||
+          item.group.toLocaleLowerCase().includes(needle)
+        );
+      })
+      .sort((a, b) => {
+        if (a.id === "random" || b.id === "random") return a.id === "random" ? -1 : 1;
+        if (sortOrder === "newest") {
+          const aIsLibrary = a.id.startsWith("library:");
+          const bIsLibrary = b.id.startsWith("library:");
+          if (aIsLibrary !== bIsLibrary) return aIsLibrary ? -1 : 1;
+          if (aIsLibrary && bIsLibrary) {
+            const aSample = librarySamples.find((sample) => `library:${sample.storageId}` === a.id);
+            const bSample = librarySamples.find((sample) => `library:${sample.storageId}` === b.id);
+            return (bSample?.createdAt ?? 0) - (aSample?.createdAt ?? 0);
+          }
+        }
+        if (sortOrder === "group" && a.group !== b.group) return a.group.localeCompare(b.group);
+        return a.label.localeCompare(b.label);
+      });
+  }, [choices, groupFilter, librarySamples, query, sortOrder]);
+  const selectedChoice = choices.find((item) => item.id === selected);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      setSelected(value);
+      setQuery("");
+      setGroupFilter("all");
+      setSortOrder("name");
+      dialog.showModal();
+    }
+    if (!open && dialog.open) dialog.close();
+  }, [open, value]);
+
+  useEffect(() => {
+    if (!open || selected === "random") {
+      setPreview(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    const requestId = ++loadId.current;
+    setLoading(true);
+    setPreview(null);
+    setError(null);
+    void (async () => {
+      try {
+        let buffer: AudioBuffer;
+        if (selected === "synth") {
+          const rendered = await renderMidiPreview(
+            {
+              bpm: 120,
+              bars: 1,
+              swing: 0,
+              instrument: "synth",
+              notes: [
+                {
+                  step: 0,
+                  durationSteps: 8,
+                  pitch: 60,
+                  velocity: 100,
+                  track: "melody",
+                  voice: "lead",
+                },
+              ],
+            },
+            "synth",
+          );
+          buffer = rendered.buffer;
+        } else {
+          const sample = await loadLoopInstrument(selected);
+          if (!sample)
+            throw new Error(t("Nie udało się wczytać dźwięku.", "Could not load this sound."));
+          buffer = sample.buffer;
+        }
+        if (!active || requestId !== loadId.current) return;
+        setPreview({ buffer, peaks: extractPeaks(buffer, 128) });
+      } catch (reason) {
+        if (!active || requestId !== loadId.current) return;
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : t(
+                "Nie udało się wczytać podglądu instrumentu.",
+                "Could not load the instrument preview.",
+              ),
+        );
+      } finally {
+        if (active && requestId === loadId.current) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [open, selected, t]);
+
+  const close = () => {
+    if (playing) {
+      stopPlayback();
+      setPlaying(false);
+    }
+    onOpenChange(false);
+  };
+
+  const audition = async () => {
+    if (!preview) return;
+    if (playing) {
+      stopPlayback();
+      setPlaying(false);
+      return;
+    }
+    try {
+      await resumeAudio();
+      const playback = await playBuffer(preview.buffer);
+      setPlaying(true);
+      void playback.ended.then(() => setPlaying(false));
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : t("Nie udało się odtworzyć podglądu.", "Could not play the preview."),
+      );
+    }
+  };
+
+  const apply = () => {
+    onSelect(selected);
+    close();
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) close();
+      }}
+      aria-labelledby="midi-instrument-picker-title"
+      className="m-auto flex h-[min(88dvh,760px)] w-[min(960px,calc(100%-1rem))] max-w-none flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-2xl backdrop:bg-black/75"
+      style={{ display: open ? "flex" : "none" }}
+    >
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border px-4 py-4 sm:px-6">
+        <div className="min-w-0">
+          <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted-foreground">
+            {t("Generowanie MIDI", "MIDI generation")}
+          </p>
+          <h2 id="midi-instrument-picker-title" className="mt-1 font-display text-xl font-semibold">
+            {t("Wybierz instrument", "Choose an instrument")}
+          </h2>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={close}
+          aria-label={t("Zamknij wybór instrumentu", "Close instrument picker")}
+        >
+          <X />
+        </Button>
+      </header>
+
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.85fr)]">
+        <section className="flex min-h-0 flex-col border-b border-border lg:border-r lg:border-b-0">
+          <div className="grid shrink-0 gap-2 border-b border-border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(130px,0.55fr)_minmax(130px,0.5fr)] sm:p-4">
+            <label className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("Szukaj instrumentu…", "Search instruments…")}
+                aria-label={t("Szukaj instrumentu", "Search instruments")}
+                className="h-10 w-full rounded-md border border-border bg-background pr-3 pl-9 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+              />
+            </label>
+            <select
+              value={groupFilter}
+              onChange={(event) => setGroupFilter(event.target.value)}
+              aria-label={t("Filtruj grupę instrumentów", "Filter instrument group")}
+              className="h-10 min-w-0 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+            >
+              <option value="all">{t("Wszystkie grupy", "All groups")}</option>
+              {groups.map((group) => (
+                <option key={group} value={group}>
+                  {group}
+                </option>
+              ))}
+            </select>
+            <select
+              value={sortOrder}
+              onChange={(event) => setSortOrder(event.target.value as typeof sortOrder)}
+              aria-label={t("Sortuj instrumenty", "Sort instruments")}
+              className="h-10 min-w-0 rounded-md border border-border bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+            >
+              <option value="name">{t("Nazwa A–Z", "Name A–Z")}</option>
+              <option value="group">{t("Grupa", "Group")}</option>
+              <option value="newest">{t("Najnowsze najpierw", "Newest first")}</option>
+            </select>
+          </div>
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 sm:p-3">
+            {libraryLoading && (
+              <p className="px-2 py-2 text-xs text-muted-foreground">
+                {t("Wczytywanie próbek z biblioteki…", "Loading library samples…")}
+              </p>
+            )}
+            {filteredChoices.length ? (
+              filteredChoices.map((choice) => (
+                <button
+                  key={choice.id}
+                  type="button"
+                  onClick={() => {
+                    if (playing) {
+                      stopPlayback();
+                      setPlaying(false);
+                    }
+                    setSelected(choice.id);
+                  }}
+                  aria-pressed={selected === choice.id}
+                  className={`flex min-h-12 w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
+                    selected === choice.id
+                      ? "border-primary bg-primary/10"
+                      : "border-transparent hover:border-border hover:bg-muted/50"
+                  }`}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{choice.label}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {choice.group}
+                    </span>
+                  </span>
+                  {selected === choice.id && <Waves className="size-4 shrink-0 text-primary" />}
+                </button>
+              ))
+            ) : (
+              <p className="px-3 py-8 text-center text-sm text-muted-foreground">
+                {t("Nie znaleziono instrumentów.", "No instruments found.")}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <section className="flex min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-5">
+          <div>
+            <p className="text-xs uppercase tracking-wide text-muted-foreground">
+              {selectedChoice?.group ?? t("Instrument", "Instrument")}
+            </p>
+            <h3 className="mt-1 truncate font-display text-lg font-semibold">
+              {selectedChoice?.label ?? t("Wybierz dźwięk", "Choose a sound")}
+            </h3>
+          </div>
+          {selected === "random" ? (
+            <div className="flex min-h-32 flex-1 items-center justify-center rounded-lg border border-dashed border-border bg-card p-5 text-center text-sm text-muted-foreground">
+              {t(
+                "Przy każdym generowaniu zostanie wylosowany nowy instrument.",
+                "A new instrument will be selected randomly each time you generate a loop.",
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-border bg-card p-3 sm:p-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-medium">
+                  {t("Waveform dźwięku", "Sound waveform")}
+                </span>
+                {preview && (
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                    {preview.buffer.duration.toFixed(2)} s
+                  </span>
+                )}
+              </div>
+              <Waveform peaks={preview?.peaks ?? []} generating={loading} className="h-24" />
+              {loading && (
+                <p className="text-xs text-muted-foreground">
+                  {t("Wczytywanie podglądu…", "Loading preview…")}
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="break-words text-xs text-destructive">
+                  {error}
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!preview || loading}
+                onClick={() => void audition()}
+              >
+                {playing ? <X /> : <Play />}
+                {playing
+                  ? t("Zatrzymaj odsłuch", "Stop preview")
+                  : t("Odsłuchaj dźwięk", "Audition sound")}
+              </Button>
+            </div>
+          )}
+          <div className="mt-auto flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={close}>
+              {t("Anuluj", "Cancel")}
+            </Button>
+            <Button type="button" onClick={apply}>
+              {t("Wybierz instrument", "Use instrument")}
+            </Button>
+          </div>
+        </section>
+      </div>
+    </dialog>
   );
 }

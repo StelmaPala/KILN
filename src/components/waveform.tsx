@@ -8,12 +8,7 @@ type WaveformProps = {
   className?: string;
 };
 
-export function Waveform({
-  peaks,
-  progress = null,
-  generating = false,
-  className,
-}: WaveformProps) {
+export function Waveform({ peaks, progress = null, generating = false, className }: WaveformProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -82,7 +77,15 @@ export function Waveform({
     draw();
     const ro = new ResizeObserver(draw);
     ro.observe(wrap);
-    return () => ro.disconnect();
+    const themeObserver = new MutationObserver(draw);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-appearance"],
+    });
+    return () => {
+      ro.disconnect();
+      themeObserver.disconnect();
+    };
   }, [peaks, progress, generating]);
 
   return (
@@ -94,11 +97,7 @@ export function Waveform({
         className,
       )}
     >
-      <canvas
-        ref={canvasRef}
-        className="block size-full"
-        aria-hidden="true"
-      />
+      <canvas ref={canvasRef} className="block size-full" aria-hidden="true" />
     </div>
   );
 }
