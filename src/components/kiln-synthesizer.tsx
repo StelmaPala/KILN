@@ -61,6 +61,7 @@ import { useI18n } from "@/lib/i18n";
 
 type KilnSynthesizerProps = {
   onSaveRecording?: (sample: RenderedSample) => Promise<boolean>;
+  onAddToBeatmaker?: (sample: RenderedSample) => Promise<void>;
 };
 
 const DEFAULT_SYNTH_PARAMS: SynthParams = {
@@ -1437,7 +1438,7 @@ function SynthKeyboard({
   );
 }
 
-export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
+export function KilnSynthesizer({ onSaveRecording, onAddToBeatmaker }: KilnSynthesizerProps) {
   const { t } = useI18n();
   const classicWaveOptions = CLASSIC_WAVES.map(({ value }) => ({
     value,
@@ -3388,6 +3389,36 @@ export function KilnSynthesizer({ onSaveRecording }: KilnSynthesizerProps) {
                         />
                       </div>
                     </div>
+                    {onAddToBeatmaker && recordedBuffer && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="mt-3 w-full"
+                        disabled={isSavingRecording}
+                        onClick={async () => {
+                          setIsSavingRecording(true);
+                          try {
+                            await onAddToBeatmaker({
+                              buffer: recordedBuffer,
+                              peaks: extractPeaks(recordedBuffer),
+                              duration: recordedBuffer.duration,
+                              filename: "kiln-synth-recording.wav",
+                              title: "KILN Synth recording",
+                            });
+                          } catch (error) {
+                            setRecordingError(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not add recording to Beatmaker.",
+                            );
+                          } finally {
+                            setIsSavingRecording(false);
+                          }
+                        }}
+                      >
+                        Add to Beatmaker
+                      </Button>
+                    )}
                     {onSaveRecording && (
                       <Button
                         type="button"

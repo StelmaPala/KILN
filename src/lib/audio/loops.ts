@@ -10,7 +10,14 @@ import {
   snapToScale,
   tone,
 } from "./dsp";
-import { renderSample, wrapSample, type RenderedSample } from "./engine";
+import {
+  getAnalyser,
+  getAudioContext,
+  resumeAudio,
+  renderSample,
+  wrapSample,
+  type RenderedSample,
+} from "./engine";
 import {
   LOOP_STYLES,
   LOOP_STYLE_LABELS,
@@ -19,6 +26,15 @@ import {
   type LoopStyle,
   type MelodyPlan,
 } from "./melody-plan";
+import {
+  generateProceduralMelody,
+  normalizeSeed,
+  randomSeed,
+  SeededRandom,
+  STYLE_PRESETS,
+  type MelodyContour,
+  type MelodyRegister,
+} from "./melody-engine";
 import {
   getLoopInstrumentLabel,
   MIDI_SELECTABLE_INSTRUMENTS,
@@ -37,6 +53,15 @@ export type LoopOptions = {
   instrument?: LoopInstrument | "random";
   instrumentLabel?: string;
   style?: LoopStyle;
+  seed?: number;
+  density?: number;
+  movement?: number;
+  register?: MelodyRegister;
+  contour?: MelodyContour;
+  swing?: number;
+  timingHumanize?: number;
+  velocityHumanize?: number;
+  candidateCount?: number;
   plan?: MelodyPlan;
   trainingPatterns?: MidiTrainingPattern[];
 };
@@ -53,29 +78,35 @@ export type GeneratedMidiLoop = {
 export function generateMidiLoop(opts: LoopOptions = {}): GeneratedMidiLoop {
   const bars = clampBars(opts.bars ?? 8);
   const plan = opts.plan;
+  const seed = normalizeSeed(opts.seed ?? randomSeed());
+  const seeded = new SeededRandom(seed);
   const instrument =
     opts.instrument === "random"
-      ? choice(MIDI_SELECTABLE_INSTRUMENTS).id
+      ? seeded.pick(MIDI_SELECTABLE_INSTRUMENTS).id
       : (opts.instrument ?? "piano-deep");
   const rootIndex =
     opts.key === "random"
-      ? randInt(0, 11)
+      ? seeded.int(0, 11)
       : opts.key
         ? NOTE_NAMES.indexOf(opts.key)
         : plan
           ? Math.max(0, NOTE_NAMES.indexOf(plan.key as (typeof NOTE_NAMES)[number]))
-          : randInt(0, 11);
+          : seeded.int(0, 11);
   const mode =
     opts.mode === "random"
-      ? choice(["Major", "Minor"] as const)
-      : (opts.mode ?? plan?.mode ?? choice(["Major", "Minor"] as const));
+      ? seeded.pick(["Major", "Minor"] as const)
+      : (opts.mode ?? plan?.mode ?? seeded.pick(["Major", "Minor"] as const));
   const intervals = SCALE_INTERVALS[mode]!;
   const bpm =
-    opts.bpm === "random" ? randInt(55, 200) : (opts.bpm ?? plan?.bpm ?? randInt(55, 200));
+    opts.bpm === "random" ? seeded.int(55, 200) : (opts.bpm ?? plan?.bpm ?? seeded.int(55, 200));
   const scaleName = `${NOTE_NAMES[rootIndex]} ${mode}`;
-  const style: LoopStyle = plan?.style ?? opts.style ?? choice(LOOP_STYLES);
+  const style: LoopStyle = plan?.style ?? opts.style ?? seeded.pick(LOOP_STYLES);
   const rootMidi = 48 + rootIndex;
-  const swing = plan ? 0 : Math.random() < 0.4 ? rand(0.08, 0.18) : 0;
+  const swing = plan
+    ? 0
+    : opts.swing != null
+      ? Math.max(0, Math.min(0.5, opts.swing))
+      : Math.max(0, Math.min(0.5, (STYLE_PRESETS[style]?.swing ?? 0) / 100));
   const midiNotes: MidiClipNote[] = [];
 
   const sixteenth = 60 / bpm / 4;
@@ -103,11 +134,68 @@ export function generateMidiLoop(opts: LoopOptions = {}): GeneratedMidiLoop {
     midiOnly: true,
   };
 
-  if (plan) renderPlan(loop, plan);
-  else renderStyle(style, loop, opts.trainingPatterns ?? []);
+  let generatedMelody: ReturnType<typeof generateProceduralMelody> | null = null;
+  if (plan) {
+    renderPlan(loop, plan);
+  } else if ((opts.trainingPatterns ?? []).length > 0) {
+    renderStyle(style, loop, opts.trainingPatterns ?? [], seed);
+  } else {
+    generatedMelody = generateProceduralMelody({
+      rootMidi,
+      rootPc: rootIndex,
+      mode,
+      bars,
+      style,
+      seed,
+      density: opts.density,
+      movement: opts.movement,
+      register: opts.register,
+      contour: opts.contour,
+      timingHumanize: opts.timingHumanize,
+      velocityHumanize: opts.velocityHumanize,
+      candidateCount: opts.candidateCount,
+    });
+    renderChordBed(
+      loop,
+      style,
+      generatedMelody.progression.map((chord) => chord.degree),
+    );
+    for (const note of generatedMelody.notes) {
+      playLeadAtStep(
+        loop,
+        note.step,
+        note.pitch,
+        loop.sixteenth * note.durationSteps,
+        note.voice ?? "lead",
+        note.velocity,
+      );
+    }
+  }
 
   const title = plan ? `${plan.title}` : styleTitle(style);
-  const midi: MidiClip = { bpm, bars, swing, notes: midiNotes, instrument };
+  const midi: MidiClip = {
+    bpm,
+    bars,
+    swing,
+    notes: midiNotes,
+    instrument,
+    seed,
+    generation: {
+      seed,
+      style,
+      key: NOTE_NAMES[rootIndex],
+      mode,
+      density: opts.density ?? STYLE_PRESETS[style]?.density,
+      movement: opts.movement ?? STYLE_PRESETS[style]?.movement,
+      register: opts.register ?? STYLE_PRESETS[style]?.register,
+      contour: opts.contour ?? STYLE_PRESETS[style]?.contour,
+      timingHumanize: opts.timingHumanize,
+      velocityHumanize: opts.velocityHumanize,
+      qualityScore: generatedMelody?.qualityScore,
+      progression: generatedMelody?.progression.map((chord) => chord.degree),
+      motif: generatedMelody?.motif,
+    },
+  };
   return {
     title: `${title} · ${opts.instrumentLabel ?? getLoopInstrumentLabel(instrument)}`,
     subtitle: scaleName,
@@ -122,6 +210,12 @@ export async function renderMidiPreview(
   midi: MidiClip,
   instrument: LoopInstrument = midi.instrument ?? "synth",
 ): Promise<RenderedSample> {
+  const duration = (midi.bars * 4 * 60) / midi.bpm;
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 300) {
+    throw new Error(
+      "MIDI preview supports up to five minutes. Shorten the loop region or increase BPM.",
+    );
+  }
   let resolvedInstrument = instrument;
   let instrumentSample: LoopInstrumentSample | null;
   try {
@@ -139,7 +233,6 @@ export async function renderMidiPreview(
     resolvedInstrument = "synth";
     instrumentSample = null;
   }
-  const duration = (midi.bars * 4 * 60) / midi.bpm;
   const buffer = await renderSample(duration, (ctx, dest) => {
     const lead = ctx.createGain();
     lead.gain.value = 0.9;
@@ -157,8 +250,12 @@ export async function renderMidiPreview(
     pad.connect(padPan);
     padPan.connect(dest);
     const sixteenth = 60 / midi.bpm / 4;
-    const stepTime = (step: number) =>
-      step * sixteenth + (step % 2 === 1 ? sixteenth * midi.swing : 0);
+    const stepTime = (step: number) => {
+      const pairPosition = ((step % 2) + 2) % 2;
+      return (
+        (step + midi.swing * (pairPosition <= 1 ? pairPosition : 2 - pairPosition)) * sixteenth
+      );
+    };
     const loop: LoopCtx = {
       ctx,
       lead,
@@ -181,19 +278,23 @@ export async function renderMidiPreview(
 
     const chordNotesByStep = new Map<number, MidiClipNote[]>();
     for (const note of midi.notes) {
-      if (note.track !== "chords") continue;
+      if (note.track !== "chords" || note.muted || note.step >= midi.bars * 16) continue;
       const notes = chordNotesByStep.get(note.step) ?? [];
       notes.push(note);
       chordNotesByStep.set(note.step, notes);
     }
 
     for (const note of midi.notes) {
+      if (note.muted || note.step >= midi.bars * 16) continue;
       const time = stepTime(note.step);
-      const noteDuration = Math.max(sixteenth * 0.5, note.durationSteps * sixteenth);
+      const noteDuration = Math.max(0.005, stepTime(note.step + note.durationSteps) - time);
       if (note.track === "melody") {
         playLeadVoice(loop, time, note.pitch, noteDuration, note.voice ?? "lead", note.velocity);
       } else if (note.track === "bass") {
-        bassVoice(ctx, bass, time, note.pitch, noteDuration);
+        const velocityGain = ctx.createGain();
+        velocityGain.gain.value = note.velocity;
+        velocityGain.connect(bass);
+        bassVoice(ctx, velocityGain, time, note.pitch, noteDuration);
       } else {
         const chord = chordNotesByStep.get(note.step)!;
         const voice = [...chord]
@@ -202,7 +303,7 @@ export async function renderMidiPreview(
         tone(ctx, pad, time, {
           type: voice === 0 ? "triangle" : "sine",
           freq: midiToFreq(note.pitch),
-          peak: voice === 0 ? 0.045 : 0.026,
+          peak: (voice === 0 ? 0.045 : 0.026) * note.velocity,
           attack: voice === 0 ? 0.035 : 0.055,
           decay: noteDuration,
         });
@@ -215,6 +316,41 @@ export async function renderMidiPreview(
     bpm: midi.bpm,
     bars: midi.bars,
   });
+}
+
+/** Audition is independent of the transport: editing never interrupts the loop. */
+export async function auditionMidiNote(midi: MidiClip, note: MidiClipNote): Promise<void> {
+  await resumeAudio();
+  const instrument = midi.instrument ?? "synth";
+  const instrumentSample = await loadLoopInstrument(instrument);
+  const ctx = getAudioContext();
+  const output = ctx.createGain();
+  output.gain.value = 0.55;
+  output.connect(getAnalyser());
+  const duration = Math.min(0.65, Math.max(0.08, (note.durationSteps * 60) / midi.bpm / 4));
+  const time = ctx.currentTime + 0.005;
+  const loop: LoopCtx = {
+    ctx,
+    lead: output,
+    bass: output,
+    pad: output,
+    dest: output,
+    bassNotes: [],
+    intervals: [],
+    rootMidi: 60,
+    rootPc: 0,
+    mode: "Minor",
+    steps: midi.bars * 16,
+    stepTime: () => time,
+    sixteenth: 60 / midi.bpm / 4,
+    instrument,
+    instrumentSample,
+    midiNotes: [],
+    midiOnly: false,
+  };
+  if (note.track === "bass") bassVoice(ctx, output, time, note.pitch, duration);
+  else playLeadVoice(loop, time, note.pitch, duration, note.voice ?? "lead", note.velocity);
+  setTimeout(() => output.disconnect(), (duration + 0.3) * 1000);
 }
 
 function styleTitle(style: LoopStyle): string {
@@ -246,7 +382,7 @@ function recordMidiNote(
   step: number,
   pitch: number,
   duration: number,
-  _track: MidiTrackName,
+  track: MidiTrackName,
   velocity = 0.8,
   voice?: MidiClipNote["voice"],
 ): void {
@@ -255,11 +391,7 @@ function recordMidiNote(
     durationSteps: Math.max(0.5, duration / g.sixteenth),
     pitch,
     velocity,
-    // Generated clips intentionally use one musical lane. Keeping the track
-    // field in the file format preserves compatibility with edited/imported
-    // clips, while avoiding the artificial bass/chords/melody split for new
-    // material.
-    track: "melody",
+    track,
     voice,
   });
 }
@@ -276,10 +408,15 @@ function playLeadAtStep(
   recordMidiNote(g, step, midi, duration, "melody", velocity, voice);
 }
 
-function renderStyle(style: LoopStyle, g: LoopCtx, trainingPatterns: MidiTrainingPattern[]): void {
+function renderStyle(
+  style: LoopStyle,
+  g: LoopCtx,
+  trainingPatterns: MidiTrainingPattern[],
+  seed: number,
+): void {
   renderChordBed(g, style);
   if (trainingPatterns.length > 0) {
-    renderTrainedLead(g, trainingPatterns, style);
+    renderTrainedLead(g, trainingPatterns, style, seed);
     return;
   }
   switch (style) {
@@ -298,12 +435,18 @@ function renderStyle(style: LoopStyle, g: LoopCtx, trainingPatterns: MidiTrainin
   }
 }
 
-function renderTrainedLead(g: LoopCtx, patterns: MidiTrainingPattern[], style: LoopStyle): void {
+function renderTrainedLead(
+  g: LoopCtx,
+  patterns: MidiTrainingPattern[],
+  style: LoopStyle,
+  seed: number,
+): void {
+  const seeded = new SeededRandom(seed);
   const notes: Array<{ step: number; midi: number; velocity: number; duration: number }> = [];
   const phraseSteps = MIDI_STEPS_PER_BAR * 4;
 
   for (let phraseStart = 0; phraseStart < g.steps; phraseStart += phraseSteps) {
-    const pattern = choice(patterns);
+    const pattern = seeded.pick(patterns);
     const events = pattern.events;
     if (events.length === 0 || pattern.steps <= 0) continue;
 
@@ -312,11 +455,11 @@ function renderTrainedLead(g: LoopCtx, patterns: MidiTrainingPattern[], style: L
       for (const event of events) {
         const step = phraseStart + repeatStart + event.step;
         if (step >= g.steps || event.step >= pattern.steps) continue;
-        if (repeatIndex > 0 && step % MIDI_STEPS_PER_BAR !== 0 && Math.random() < 0.08) {
+        if (repeatIndex > 0 && step % MIDI_STEPS_PER_BAR !== 0 && seeded.chance(0.08)) {
           continue;
         }
 
-        const variation = repeatIndex > 0 && Math.random() < 0.1 ? choice([-2, 2] as const) : 0;
+        const variation = repeatIndex > 0 && seeded.chance(0.1) ? seeded.pick([-2, 2] as const) : 0;
         const rawMidi = g.rootMidi + 12 + event.semitones + variation;
         const midi = snapToScale(
           Math.max(g.rootMidi + 7, Math.min(g.rootMidi + 36, rawMidi)),
@@ -386,11 +529,17 @@ function renderPlan(g: LoopCtx, plan: MelodyPlan): void {
   }
 }
 
-function renderChordBed(g: LoopCtx, style: LoopStyle): void {
-  const progression = chordProgression(g);
+function renderChordBed(
+  g: LoopCtx,
+  style: LoopStyle,
+  progressionOverride?: readonly number[],
+): void {
+  const progression = progressionOverride ?? chordProgression(g);
   const chordLength =
     style === "house" ? 7 : style === "rnb" || style === "lofi" || style === "synthwave" ? 11 : 14;
-  const includeSeventh = style === "rnb" || style === "lofi" || style === "synthwave";
+  const includeSeventh =
+    STYLE_PRESETS[style]?.includeSeventh ??
+    (style === "rnb" || style === "lofi" || style === "synthwave");
 
   for (let bar = 0; bar * 16 < g.steps; bar++) {
     const chordRoot = progression[bar % progression.length] ?? 0;
@@ -440,7 +589,7 @@ function arp(g: LoopCtx): void {
   }
 }
 
-const GENRE_RHYTHMS: Record<Exclude<LoopStyle, "arp" | "melody" | "bells">, number[]> = {
+const GENRE_RHYTHMS: Record<string, number[]> = {
   trap: [0, 3, 6, 10, 14],
   rnb: [0, 3, 6, 8, 11, 14],
   pop: [0, 2, 4, 6, 8, 10, 12, 14],

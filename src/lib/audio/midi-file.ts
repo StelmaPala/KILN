@@ -3,6 +3,8 @@ import type { LoopInstrument } from "./loop-instruments";
 export type MidiTrackName = "melody" | "bass" | "chords";
 
 export type MidiClipNote = {
+  id?: string;
+  muted?: boolean;
   step: number;
   durationSteps: number;
   pitch: number;
@@ -11,12 +13,38 @@ export type MidiClipNote = {
   voice?: "lead" | "pluck" | "bells";
 };
 
+/**
+ * Optional provenance for clips produced by the procedural melody engine.
+ * Keeping this metadata on the clip makes variation actions deterministic and
+ * lets saved MIDI projects be regenerated without changing the legacy note
+ * representation.
+ */
+export type MidiGenerationMetadata = {
+  seed: number;
+  style?: string;
+  key?: string;
+  mode?: "Major" | "Minor";
+  density?: number;
+  movement?: number;
+  register?: string;
+  contour?: string;
+  timingHumanize?: number;
+  velocityHumanize?: number;
+  qualityScore?: number;
+  progression?: number[];
+  motif?: number[];
+};
+
 export type MidiClip = {
+  key?: string;
+  scale?: string;
   bpm: number;
   bars: number;
   swing: number;
   notes: MidiClipNote[];
   instrument?: LoopInstrument;
+  seed?: number;
+  generation?: MidiGenerationMetadata;
 };
 
 const TICKS_PER_QUARTER = 480;
@@ -38,7 +66,10 @@ function variableLength(value: number): number[] {
 
 function stepToTicks(step: number, swing: number): number {
   const sixteenthTicks = TICKS_PER_QUARTER / 4;
-  return Math.round(step * sixteenthTicks + (step % 2 === 1 ? sixteenthTicks * swing : 0));
+  // Piecewise-linear warp keeps fractional notes continuous around swung beats.
+  const phase = ((step % 2) + 2) % 2;
+  const offset = phase <= 1 ? phase : 2 - phase;
+  return Math.round((step + offset * swing) * sixteenthTicks);
 }
 
 function makeTrack(events: number[]): number[] {
@@ -75,9 +106,16 @@ function makeTempoTrack(bpm: number): number[] {
   return makeTrack(events);
 }
 
-function makeNoteTrack(notes: MidiClipNote[], channel: number, swing: number): number[] {
+function makeNoteTrack(
+  notes: MidiClipNote[],
+  channel: number,
+  swing: number,
+  name: MidiTrackName,
+  clipEndTick: number,
+): number[] {
   const events: Array<{ tick: number; priority: number; bytes: number[] }> = [];
   for (const note of notes) {
+    if (note.muted) continue;
     const start = stepToTicks(note.step, swing);
     const end = Math.max(start + 1, stepToTicks(note.step + note.durationSteps, swing));
     const pitch = Math.max(0, Math.min(127, Math.round(note.pitch)));
@@ -95,33 +133,46 @@ function makeNoteTrack(notes: MidiClipNote[], channel: number, swing: number): n
   }
   events.sort((a, b) => a.tick - b.tick || a.priority - b.priority);
 
-  const bytes: number[] = [];
+  const bytes: number[] = [
+    0,
+    0xff,
+    0x03,
+    name.length,
+    ...Array.from(name, (char) => char.charCodeAt(0)),
+  ];
   let previousTick = 0;
   for (const event of events) {
     bytes.push(...variableLength(event.tick - previousTick), ...event.bytes);
     previousTick = event.tick;
   }
-  bytes.push(...variableLength(0), 0xff, 0x2f, 0x00);
+  bytes.push(...variableLength(Math.max(0, clipEndTick - previousTick)), 0xff, 0x2f, 0x00);
   return makeTrack(bytes);
 }
 
 export function serializeMidiClip(clip: MidiClip): Uint8Array {
+  const clipEndTick = stepToTicks(clip.bars * 16, clip.swing);
   const tracks = [
     makeTempoTrack(clip.bpm),
     makeNoteTrack(
       clip.notes.filter((note) => note.track === "melody"),
       0,
       clip.swing,
+      "melody",
+      clipEndTick,
     ),
     makeNoteTrack(
       clip.notes.filter((note) => note.track === "bass"),
       1,
       clip.swing,
+      "bass",
+      clipEndTick,
     ),
     makeNoteTrack(
       clip.notes.filter((note) => note.track === "chords"),
       2,
       clip.swing,
+      "chords",
+      clipEndTick,
     ),
   ];
   const header: number[] = [0x4d, 0x54, 0x68, 0x64];

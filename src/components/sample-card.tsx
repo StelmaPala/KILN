@@ -1,5 +1,6 @@
 import {
   Check,
+  CopyPlus as CopyPlusIcon,
   Download,
   LoaderCircle,
   Pencil,
@@ -13,7 +14,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Waveform } from "@/components/waveform";
-import type { MidiClip } from "@/lib/audio/midi-file";
+import type { MidiClip, MidiClipNote } from "@/lib/audio/midi-file";
+import type { MidiEditorTransport } from "@/components/piano-roll-types";
 import { MidiPreview } from "@/components/midi-preview";
 import { useI18n } from "@/lib/i18n";
 
@@ -38,17 +40,25 @@ type SampleCardProps = {
   onPlay: () => void;
   onDownload: () => void;
   onGenerate?: () => void;
+  onAddToBeatmaker?: () => void;
   onSave?: () => void;
   saved?: boolean;
   saving?: boolean;
   onRemove?: () => void;
   onEdit?: () => void;
   onMidiPlay?: () => void;
+  midiTransport?: MidiEditorTransport;
+  onMidiAudition?: (note: MidiClipNote) => void;
   midiPlaying?: boolean;
   midiPreviewBusy?: boolean;
   midiProgress?: number | null;
   onMidiDownload?: () => void;
   onMidiChange?: (midi: MidiClip) => void;
+  onMidiChooseInstrument?: () => void;
+  midiInstrumentLabel?: string;
+  onMidiVariation?: () => void;
+  onMidiNewRhythm?: () => void;
+  onMidiNewMelody?: () => void;
   midiOnly?: boolean;
 };
 
@@ -59,17 +69,25 @@ export function SampleCard({
   onPlay,
   onDownload,
   onGenerate,
+  onAddToBeatmaker,
   onSave,
   saved = false,
   saving = false,
   onRemove,
   onEdit,
   onMidiPlay,
+  midiTransport,
+  onMidiAudition,
   midiPlaying = false,
   midiPreviewBusy = false,
   midiProgress = null,
   onMidiDownload,
   onMidiChange,
+  onMidiChooseInstrument,
+  midiInstrumentLabel,
+  onMidiVariation,
+  onMidiNewRhythm,
+  onMidiNewMelody,
   midiOnly = false,
 }: SampleCardProps) {
   const { t } = useI18n();
@@ -113,7 +131,7 @@ export function SampleCard({
       {loopMeta ? (
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="solid" className="h-7 px-3 text-[13px]">
-            {sample.bpm} BPM
+            {sample.midi?.bpm ?? sample.bpm} BPM
           </Badge>
           <Badge variant="outline" className="h-7 px-3 text-[13px] text-foreground">
             {sample.scale}
@@ -141,14 +159,33 @@ export function SampleCard({
           busy={midiPreviewBusy}
           progress={midiProgress}
           onPlay={onMidiPlay}
+          transport={midiTransport}
+          onAudition={onMidiAudition}
+          onGenerate={onGenerate}
+          onAddToBeatmaker={onAddToBeatmaker}
           onDownload={onMidiDownload}
           onChange={onMidiChange}
+          onChooseInstrument={onMidiChooseInstrument}
+          instrumentLabel={midiInstrumentLabel}
+          onVariation={onMidiVariation}
+          onNewRhythm={onMidiNewRhythm}
+          onNewMelody={onMidiNewMelody}
           onSave={onSave}
           saved={saved}
           saving={saving}
         />
       )}
 
+      {onAddToBeatmaker && (
+        <Button
+          variant="outline"
+          onClick={onAddToBeatmaker}
+          disabled={sample.generating || !(ready || midiReady)}
+          aria-label={`Add to Beatmaker: ${title}`}
+        >
+          <CopyPlusIcon /> Add to Beatmaker
+        </Button>
+      )}
       <div className="grid grid-cols-2 gap-2">
         {midiOnly ? (
           <>

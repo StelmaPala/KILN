@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import {
 import {
   AudioLines,
   Combine,
+  Dices,
   Flame,
   HardDrive,
   Languages,
@@ -34,23 +36,38 @@ import { KilnSynthesizer } from "@/components/kiln-synthesizer";
 import { SampleCard, type SampleCardModel } from "@/components/sample-card";
 import { SampleEditor } from "@/components/sample-editor";
 import { MidiTrainingPanel } from "@/components/midi-training-panel";
+import { Beatmaker, type BeatmakerHandle } from "@/components/beatmaker/beatmaker";
+import type { BeatLibraryItem, BeatMaterial } from "@/lib/beatmaker/types";
 import { Waveform } from "@/components/waveform";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DRUM_TYPES, generateDrum, type DrumType } from "@/lib/audio/drums";
 import {
   downloadWav,
+  audioBufferToWav,
   playBuffer,
   stopPlayback,
   type RenderedSample,
   wrapSample,
   getAudioContext,
   resumeAudio,
+  setPlaybackLoop,
 } from "@/lib/audio/engine";
-import { generateMidiLoop, renderMidiPreview } from "@/lib/audio/loops";
+import { auditionMidiNote, generateMidiLoop, renderMidiPreview } from "@/lib/audio/loops";
+import type { MidiEditorTransport } from "@/components/piano-roll-types";
+import {
+  generateMidiNewMelody,
+  generateMidiNewRhythm,
+  generateMidiVariation,
+  randomSeed,
+  STYLE_PRESETS,
+  type MelodyContour,
+  type MelodyRegister,
+} from "@/lib/audio/melody-engine";
 import { downloadMidiClip, type MidiClip } from "@/lib/audio/midi-file";
 import {
   getLoopInstrumentLabel,
+  LOOP_INSTRUMENTS,
   loadLoopInstrument,
   MIDI_SELECTABLE_INSTRUMENTS,
   type LoopInstrument,
@@ -118,6 +135,14 @@ const ONESHOT_SLOTS: Slot[] = Array.from({ length: ONESHOT_TYPES.length }, (_, i
 const LOOP_SLOTS: Slot[] = [0, 1, 2].map((i) => makeSlot(`loop-${i}`, "Klip MIDI"));
 
 export function Studio() {
+  const [activeTab, setActiveTab] = useState("drums");
+  const beatmaker = useRef<BeatmakerHandle>(null);
+  const beatSnapshots = useRef(new WeakMap<object, string>());
+  const beatAudioBlobs = useRef(new WeakMap<AudioBuffer, Blob>());
+  const [beatInstrumentRequest, setBeatInstrumentRequest] = useState<{
+    instrument: LoopInstrument;
+    onSelect: (instrument: LoopInstrument) => void;
+  } | null>(null);
   const { language, setLanguage, appearance, setAppearance, t } = useI18n();
   const translateRef = useRef(t);
   translateRef.current = t;
@@ -132,9 +157,22 @@ export function Studio() {
   const [loopKey, setLoopKey] = useState<LoopKeySelection>("random");
   const [loopMode, setLoopMode] = useState<LoopModeSelection>("random");
   const [loopStyle, setLoopStyle] = useState<LoopStyleSelection>("random");
+  const [loopDensity, setLoopDensity] = useState(55);
+  const [loopMovement, setLoopMovement] = useState(34);
+  const [loopRegister, setLoopRegister] = useState<MelodyRegister>("MID");
+  const [loopContour, setLoopContour] = useState<MelodyContour>("arch");
+  const [loopSwing, setLoopSwing] = useState(8);
+  const [loopTimingHumanize, setLoopTimingHumanize] = useState(3);
+  const [loopVelocityHumanize, setLoopVelocityHumanize] = useState(4);
+  const [loopSeed, setLoopSeed] = useState(() => randomSeed());
   const [midiPreviewInstrument, setMidiPreviewInstrument] =
     useState<LoopInstrumentSelection>("random");
   const [midiPreviewBusyId, setMidiPreviewBusyId] = useState<string | null>(null);
+  const [midiInstrumentTarget, setMidiInstrumentTarget] = useState<{
+    id: string;
+    stored: boolean;
+  } | null>(null);
+  const [playbackRevision, setPlaybackRevision] = useState(0);
   const [midiTrainingPatterns, setMidiTrainingPatterns] = useState<MidiTrainingPattern[]>([]);
   const [storedSamples, setStoredSamples] = useState<StoredSample[]>([]);
   const [storageFolder, setStorageFolder] = useState<SampleFolder | "all">("all");
@@ -157,6 +195,14 @@ export function Studio() {
   const genTick = useRef(new Map<string, number>());
   const playToken = useRef(0);
   const playingIdRef = useRef<string | null>(null);
+  const loopsRef = useRef(loops);
+  const playbackClock = useRef<{ startedAt: number; duration: number } | null>(null);
+  const midiPositions = useRef(new Map<string, number>());
+  const midiLoops = useRef(new Map<string, boolean>());
+  const playbackAbort = useRef<AbortController | null>(null);
+  const midiPreviewRequest = useRef<{ id: string; position: number; token: number } | null>(null);
+  const midiPreviewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const midiStorageWrites = useRef(new Map<string, Promise<void>>());
   const combineFileInputRef = useRef<HTMLInputElement>(null);
   const libraryFileInputRef = useRef<HTMLInputElement>(null);
   const storedSamplesRef = useRef(storedSamples);
@@ -170,10 +216,19 @@ export function Studio() {
     mode: loopMode,
     instrument: midiPreviewInstrument,
     style: loopStyle,
+    density: loopDensity,
+    movement: loopMovement,
+    register: loopRegister,
+    contour: loopContour,
+    swing: loopSwing,
+    timingHumanize: loopTimingHumanize,
+    velocityHumanize: loopVelocityHumanize,
+    seed: loopSeed,
     trainingPatterns: midiTrainingPatterns,
   });
   barsRef.current = bars;
   storedSamplesRef.current = storedSamples;
+  loopsRef.current = loops;
   playingIdRef.current = playingId;
   loopSettingsRef.current = {
     bpm: loopBpm,
@@ -182,13 +237,37 @@ export function Studio() {
     mode: loopMode,
     instrument: midiPreviewInstrument,
     style: loopStyle,
+    density: loopDensity,
+    movement: loopMovement,
+    register: loopRegister,
+    contour: loopContour,
+    swing: loopSwing,
+    timingHumanize: loopTimingHumanize,
+    velocityHumanize: loopVelocityHumanize,
+    seed: loopSeed,
     trainingPatterns: midiTrainingPatterns,
+  };
+  const handleLoopStyleChange = (next: LoopStyleSelection) => {
+    setLoopStyle(next);
+    if (next === "random") return;
+    const preset = STYLE_PRESETS[next];
+    if (!preset) return;
+    setLoopDensity(preset.density);
+    setLoopMovement(preset.movement);
+    setLoopRegister(preset.register);
+    setLoopContour(preset.contour);
+    setLoopSwing(preset.swing);
   };
   const stopActivePlayback = useCallback(() => {
     // A new render invalidates both an already playing buffer and any MIDI
     // preview that is still rendering in the background. This keeps an old
     // sound from starting again after the new sample is ready.
     stopPlayback();
+    playbackAbort.current?.abort();
+    if (midiPreviewTimer.current) clearTimeout(midiPreviewTimer.current);
+    midiPreviewTimer.current = null;
+    midiPreviewRequest.current = null;
+    playbackClock.current = null;
     playToken.current += 1;
     playingIdRef.current = null;
     setPlayingId(null);
@@ -322,9 +401,7 @@ export function Studio() {
       savingSampleIdsRef.current.add(sampleId);
       setSavingSampleIds((previous) => new Set(previous).add(sampleId));
       try {
-        const previewInstrument =
-          midiPreviewInstrument === "random" ? (midi.instrument ?? "synth") : midiPreviewInstrument;
-        const rendered = await renderMidiPreview(midi, previewInstrument);
+        const rendered = await renderMidiPreview(midi);
         const filenameBase =
           source.title
             .normalize("NFD")
@@ -347,7 +424,7 @@ export function Studio() {
           "Loops",
           t("Zapisano MIDI w bibliotece.", "MIDI saved to your library."),
         );
-        if (storageId) {
+        if (storageId && loopsRef.current.find((item) => item.id === sampleId)?.midi === midi) {
           savedSampleStorageIds.current.set(sampleId, storageId);
           setSavedSampleIds((previous) => new Set(previous).add(sampleId));
         }
@@ -365,7 +442,7 @@ export function Studio() {
         });
       }
     },
-    [archiveSample, loops, midiPreviewInstrument, t],
+    [archiveSample, loops, t],
   );
 
   const openSampleEditor = (sample: StoredSample) => {
@@ -517,6 +594,11 @@ export function Studio() {
         (settings.instrument === "random"
           ? undefined
           : getLoopInstrumentLabel(settings.instrument));
+      const slotIndex = Math.max(
+        0,
+        LOOP_SLOTS.findIndex((slot) => slot.id === id),
+      );
+      const generationSeed = settings.seed + (slotIndex + 1) * 7919;
       const tick = (genTick.current.get(id) ?? 0) + 1;
       genTick.current.set(id, tick);
       applySlot(setLoops, id, { generating: true });
@@ -529,6 +611,14 @@ export function Studio() {
           instrument: settings.instrument,
           instrumentLabel,
           style: settings.style === "random" ? undefined : settings.style,
+          seed: generationSeed,
+          density: settings.density,
+          movement: settings.movement,
+          register: settings.register,
+          contour: settings.contour,
+          swing: settings.swing / 100,
+          timingHumanize: settings.timingHumanize / 100,
+          velocityHumanize: settings.velocityHumanize / 100,
           plan,
           trainingPatterns: settings.trainingPatterns,
         });
@@ -809,43 +899,72 @@ export function Studio() {
 
   useEffect(() => {
     if (!playingId) return;
-    const sample = buffers.current.get(playingId);
-    if (!sample) return;
+    const clock = playbackClock.current;
+    if (!clock) return;
     const token = playToken.current;
-    const started = performance.now();
-    const dur = sample.duration * 1000;
     let raf = 0;
     const tick = () => {
       if (playToken.current !== token) return;
-      const p = (performance.now() - started) / dur;
-      if (p >= 1) {
+      const raw = (getAudioContext().currentTime - clock.startedAt) / clock.duration;
+      const clipId = playingId.startsWith("midi-preview:") ? playingId.slice(13) : null;
+      const looping = clipId !== null && (midiLoops.current.get(clipId) ?? true);
+      const p = looping ? raw % 1 : raw;
+      if (p >= 1 && !looping) {
+        playingIdRef.current = null;
         setPlayingId(null);
         setProgress(0);
         return;
       }
-      setProgress(p);
+      setProgress(Math.max(0, p));
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playingId]);
+  }, [playingId, playbackRevision]);
+
+  const beginBufferPlayback = async (
+    id: string,
+    sample: RenderedSample,
+    token: number,
+    controller: AbortController,
+    position = 0,
+  ) => {
+    const playback = await playBuffer(sample.buffer, {
+      loop: id.startsWith("midi-preview:") && (midiLoops.current.get(id.slice(13)) ?? true),
+      offsetSeconds: position * sample.duration,
+      signal: controller.signal,
+    });
+    if (playToken.current !== token) return;
+    playbackClock.current = playback;
+    if (id.startsWith("midi-preview:")) midiPositions.current.delete(id.slice(13));
+    playingIdRef.current = id;
+    setPlayingId(id);
+    setProgress(position);
+    setPlaybackRevision((revision) => revision + 1);
+    void playback.ended.then(() => {
+      if (playToken.current !== token) return;
+      playingIdRef.current = null;
+      playbackClock.current = null;
+      setPlayingId(null);
+      setProgress(0);
+    });
+  };
 
   const handlePlay = async (id: string) => {
     const sample = buffers.current.get(id);
     if (!sample) return;
-    if (playingId === id) {
-      stopPlayback();
-      playToken.current += 1;
-      setPlayingId(null);
-      setProgress(0);
+    const wasPlaying = playingIdRef.current === id;
+    stopActivePlayback();
+    if (wasPlaying) {
       return;
     }
+    const token = playToken.current;
+    const controller = new AbortController();
+    playbackAbort.current = controller;
     try {
-      await playBuffer(sample.buffer);
-      playToken.current += 1;
-      setPlayingId(id);
-      setProgress(0);
+      await beginBufferPlayback(id, sample, token, controller);
     } catch (err) {
+      if (controller.signal.aborted || playToken.current !== token) return;
       toast.error(
         t(
           "Przeglądarka zablokowała dźwięk. Kliknij jeszcze raz.",
@@ -856,14 +975,75 @@ export function Studio() {
     }
   };
 
-  const handleMidiPreview = async (id: string) => {
+  const queueMidiPreview = (id: string, midi: MidiClip, position = 0, delay = 0) => {
     const previewId = `midi-preview:${id}`;
-    if (playingId === previewId) {
-      await handlePlay(previewId);
+    stopActivePlayback();
+    const token = playToken.current;
+    const controller = new AbortController();
+    playbackAbort.current = controller;
+    midiPreviewRequest.current = { id, position, token };
+    setMidiPreviewBusyId(id);
+    setProgress(position);
+    // Resume in the input/click gesture, before waiting for an offline render.
+    const audioReady = resumeAudio();
+    void audioReady.catch(() => {});
+    const prepare = async () => {
+      try {
+        await audioReady;
+        if (playToken.current !== token) return;
+        const preview = await renderMidiPreview(midi);
+        if (playToken.current !== token) return;
+        buffers.current.set(previewId, preview);
+        await beginBufferPlayback(previewId, preview, token, controller, position);
+      } catch (error) {
+        if (controller.signal.aborted || playToken.current !== token) return;
+        toast.error(
+          t("Nie udało się przygotować odsłuchu MIDI.", "Couldn't prepare MIDI playback."),
+        );
+        console.error(error);
+      } finally {
+        if (playToken.current === token) {
+          midiPreviewRequest.current = null;
+          setMidiPreviewBusyId(null);
+        }
+      }
+    };
+    // Coalesce rapid slider edits; only the latest settings may start playback.
+    if (delay > 0) {
+      midiPreviewTimer.current = setTimeout(() => {
+        midiPreviewTimer.current = null;
+        void prepare();
+      }, delay);
+    } else {
+      void prepare();
+    }
+  };
+
+  const getMidiClip = (id: string) =>
+    loopsRef.current.find((sample) => sample.id === id)?.midi ??
+    storedSamplesRef.current.find((sample) => sample.storageId === id)?.midi ??
+    buffers.current.get(id)?.midi;
+
+  const midiInstrumentLabel = (midi: MidiClip | undefined) => {
+    const instrument = midi?.instrument ?? "synth";
+    if (instrument.startsWith("library:")) {
+      return (
+        storedSamplesRef.current.find((sample) => `library:${sample.storageId}` === instrument)
+          ?.title ?? t("Próbka z biblioteki", "Library sample")
+      );
+    }
+    return translateInstrumentLabel(getLoopInstrumentLabel(instrument), t);
+  };
+
+  const handleMidiPreview = (id: string) => {
+    if (playingIdRef.current === `midi-preview:${id}` || midiPreviewRequest.current?.id === id) {
+      const position = midiPosition(id);
+      stopActivePlayback();
+      midiPositions.current.set(id, position);
+      setPlaybackRevision((value) => value + 1);
       return;
     }
-
-    const midi = buffers.current.get(id)?.midi ?? loops.find((sample) => sample.id === id)?.midi;
+    const midi = getMidiClip(id);
     if (!midi) {
       toast.error(
         t(
@@ -874,66 +1054,191 @@ export function Studio() {
       return;
     }
 
-    setMidiPreviewBusyId(id);
-    const requestToken = playToken.current;
-    try {
-      // AudioContext must be resumed while this click still has user activation.
-      // Rendering a MIDI preview loads an instrument and renders offline first;
-      // waiting until after that work makes browsers reject playback as autoplay.
-      await resumeAudio();
-      const previewInstrument =
-        midiPreviewInstrument === "random" ? (midi.instrument ?? "synth") : midiPreviewInstrument;
-      const preview = await renderMidiPreview(midi, previewInstrument);
-      if (playToken.current !== requestToken) return;
-      buffers.current.set(previewId, preview);
-      await handlePlay(previewId);
-    } catch (error) {
-      toast.error(t("Nie udało się przygotować odsłuchu MIDI.", "Couldn't prepare MIDI playback."));
-      console.error(error);
-    } finally {
-      setMidiPreviewBusyId((current) => (current === id ? null : current));
-    }
+    queueMidiPreview(id, midi, midiPositions.current.get(id) ?? 0);
   };
+
+  const midiPosition = (id: string) => {
+    if (midiPreviewRequest.current?.id === id) return midiPreviewRequest.current.position;
+    const clock = playbackClock.current;
+    if (playingIdRef.current === `midi-preview:${id}` && clock) {
+      const position = Math.max(
+        0,
+        (getAudioContext().currentTime - clock.startedAt) / clock.duration,
+      );
+      return (midiLoops.current.get(id) ?? true) ? position % 1 : Math.min(0.999, position);
+    }
+    return midiPositions.current.get(id) ?? 0;
+  };
+
+  const midiTransport = (id: string): MidiEditorTransport => ({
+    paused: midiPositions.current.has(id),
+    loop: midiLoops.current.get(id) ?? true,
+    onStop: () => {
+      if (playingIdRef.current === `midi-preview:${id}` || midiPreviewRequest.current?.id === id)
+        stopActivePlayback();
+      midiPositions.current.delete(id);
+      setPlaybackRevision((value) => value + 1);
+    },
+    onSeek: (fraction) => {
+      const position = Math.max(0, Math.min(0.999, fraction));
+      const midi = getMidiClip(id);
+      if (!midi) return;
+      if (playingIdRef.current === `midi-preview:${id}` || midiPreviewRequest.current?.id === id) {
+        queueMidiPreview(id, midi, position);
+      } else {
+        midiPositions.current.set(id, position);
+        setPlaybackRevision((value) => value + 1);
+      }
+    },
+    onLoop: (loop) => {
+      // Restart at the audible loop position so disabling looping after several
+      // passes does not make the transport clock jump to the end immediately.
+      const position = midiPosition(id);
+      midiLoops.current.set(id, loop);
+      if (playingIdRef.current === `midi-preview:${id}`) {
+        setPlaybackLoop(loop);
+        if (playbackClock.current)
+          playbackClock.current.startedAt =
+            getAudioContext().currentTime - position * playbackClock.current.duration;
+      }
+      setPlaybackRevision((value) => value + 1);
+    },
+  });
 
   const handleMidiChange = async (id: string, midi: MidiClip, stored = false) => {
     const sample = buffers.current.get(id);
-    if (stored && !sample) {
+    const previousMidi = getMidiClip(id);
+    if (!previousMidi) {
       toast.error(
         t(
           "Nie znaleziono próbki do aktualizacji MIDI.",
           "Sample to update with MIDI was not found.",
         ),
       );
-      return;
+      return false;
     }
+    const pending = midiPreviewRequest.current;
+    const active = playingIdRef.current === `midi-preview:${id}`;
+    const resumePosition = midiPosition(id);
+    if (sample) buffers.current.set(id, { ...sample, midi, bpm: midi.bpm, bars: midi.bars });
+    buffers.current.delete(`midi-preview:${id}`);
+    if (stored) {
+      const next = storedSamplesRef.current.map((item) =>
+        item.storageId === id ? { ...item, midi, bpm: midi.bpm, bars: midi.bars } : item,
+      );
+      storedSamplesRef.current = next;
+      setStoredSamples(next);
+    } else {
+      const next = loopsRef.current.map((item) => {
+        if (item.id !== id) return item;
+        const instrumentChanged = item.midi?.instrument !== midi.instrument;
+        const label = midiInstrumentLabel(midi);
+        const separator = item.title.lastIndexOf(" · ");
+        return {
+          ...item,
+          midi,
+          bpm: midi.bpm,
+          bars: midi.bars,
+          ...(instrumentChanged
+            ? {
+                title: separator >= 0 ? `${item.title.slice(0, separator)} · ${label}` : item.title,
+                category: `MIDI · ${label}`,
+              }
+            : {}),
+        };
+      });
+      loopsRef.current = next;
+      setLoops(next);
+      savedSampleStorageIds.current.delete(id);
+      setSavedSampleIds((previous) => {
+        const nextIds = new Set(previous);
+        nextIds.delete(id);
+        return nextIds;
+      });
+    }
+    if (active || pending?.id === id) queueMidiPreview(id, midi, resumePosition, 120);
     try {
-      if (stored) await updateStoredMidi(id, midi);
-      if (sample) buffers.current.set(id, { ...sample, midi });
-      buffers.current.delete(`midi-preview:${id}`);
-      if (playingId === `midi-preview:${id}`) {
-        stopPlayback();
-        playToken.current += 1;
-        setPlayingId(null);
-        setProgress(0);
-      }
       if (stored) {
-        setStoredSamples((previous) =>
-          previous.map((item) => (item.storageId === id ? { ...item, midi } : item)),
-        );
-      } else {
-        const loopExists = loops.some((item) => item.id === id);
-        if (!loopExists && !sample) {
-          toast.error(
-            t("Nie znaleziono klipu MIDI do aktualizacji.", "MIDI clip to update was not found."),
-          );
-          return;
+        // Preserve write order when tempo/instrument changes arrive close together.
+        const write = (midiStorageWrites.current.get(id) ?? Promise.resolve())
+          .catch(() => {})
+          .then(() => updateStoredMidi(id, midi));
+        midiStorageWrites.current.set(id, write);
+        try {
+          await write;
+        } finally {
+          if (midiStorageWrites.current.get(id) === write) midiStorageWrites.current.delete(id);
         }
-        setLoops((previous) => previous.map((item) => (item.id === id ? { ...item, midi } : item)));
       }
+      return true;
     } catch (error) {
       toast.error(t("Nie udało się zapisać zmian MIDI.", "Couldn't save MIDI changes."));
       console.error(error);
+      return false;
     }
+  };
+
+  const handleLoopBpmChange = (bpm: number) => {
+    setLoopBpm(bpm);
+    setLoopRandomTempo(false);
+    for (const sample of loopsRef.current) {
+      if (sample.midi && sample.midi.bpm !== bpm) {
+        void handleMidiChange(sample.id, { ...sample.midi, bpm });
+      }
+    }
+  };
+
+  const handleLoopInstrumentChange = (instrument: LoopInstrumentSelection) => {
+    setMidiPreviewInstrument(instrument);
+    // Random is a generation preference, not a change to existing notes or voices.
+    if (instrument === "random") return;
+    for (const sample of loopsRef.current) {
+      if (sample.midi && sample.midi.instrument !== instrument) {
+        void handleMidiChange(sample.id, { ...sample.midi, instrument });
+      }
+    }
+  };
+
+  const handleMidiAction = async (
+    id: string,
+    action: "variation" | "rhythm" | "melody",
+    stored = false,
+  ) => {
+    const current =
+      buffers.current.get(id)?.midi ??
+      (stored
+        ? storedSamplesRef.current.find((sample) => sample.storageId === id)?.midi
+        : loops.find((sample) => sample.id === id)?.midi);
+    if (!current) {
+      toast.error(t("Nie znaleziono danych MIDI.", "MIDI data could not be found."));
+      return;
+    }
+    if (current.bars > 16) {
+      toast.error(
+        t(
+          "Generator obsługuje frazy do 16 taktów. Wybierz krótszy region pętli.",
+          "The generator supports phrases up to 16 bars. Choose a shorter loop region.",
+        ),
+      );
+      return;
+    }
+    const next =
+      action === "variation"
+        ? generateMidiVariation(current)
+        : action === "rhythm"
+          ? generateMidiNewRhythm(current)
+          : generateMidiNewMelody(current);
+    if (!(await handleMidiChange(id, next, stored))) return;
+    toast.success(
+      action === "variation"
+        ? t("Utworzono kontrolowany wariant melodii.", "Created a controlled melody variation.")
+        : action === "rhythm"
+          ? t("Wygenerowano nowy rytm dla tego motywu.", "Generated a new rhythm for this motif.")
+          : t(
+              "Wygenerowano nową melodię na tym samym rytmie.",
+              "Generated a new melody on the same rhythm.",
+            ),
+    );
   };
 
   const handleDownload = (id: string) => {
@@ -1022,9 +1327,114 @@ export function Studio() {
     for (const slot of LOOP_SLOTS) void generateLoopSlot(slot.id);
   };
 
+  // The Beatmaker browser is a view of the same generated/stored materials,
+  // not a second sample library. Audio snapshots belong to project dependencies.
+  const beatSources = useMemo(
+    () =>
+      [...drums, ...oneshots, ...loops, ...combineResults, ...storedSamples].filter(
+        (sample) => !sample.generating && (sample.midi || sample.peaks.length),
+      ),
+    [drums, oneshots, loops, combineResults, storedSamples],
+  );
+  const beatItems = useMemo<BeatLibraryItem[]>(
+    () =>
+      beatSources.map((sample) => ({
+        id:
+          "storageId" in sample
+            ? String(sample.storageId)
+            : "sampleId" in sample
+              ? String(sample.sampleId)
+              : sample.id,
+        title: sample.title,
+        category: sample.category ?? "other",
+        kind: sample.midi ? "midi" : "audio",
+        generated: !("storageId" in sample),
+        peaks: sample.peaks,
+        duration: sample.duration,
+        bpm: sample.bpm,
+        midi: sample.midi,
+      })),
+    [beatSources],
+  );
+  const beatItemsRef = useRef(beatItems);
+  beatItemsRef.current = beatItems;
+  const resolveBeatMaterial = useCallback(async (id: string): Promise<BeatMaterial> => {
+    const item = beatItemsRef.current.find((entry) => entry.id === id);
+    if (!item) throw new Error("Nie znaleziono materiału w bibliotece KILN.");
+    const rendered = buffers.current.get(id);
+    const identity = item.midi ?? rendered?.buffer;
+    if (!identity) throw new Error("Próbka nie jest jeszcze gotowa do dodania.");
+    let sourceId = beatSnapshots.current.get(identity);
+    if (!sourceId) {
+      sourceId = crypto.randomUUID();
+      beatSnapshots.current.set(identity, sourceId);
+    }
+    if (item.midi) return { item: { ...item, id: sourceId }, midi: item.midi };
+    const buffer = rendered!.buffer;
+    let blob = beatAudioBlobs.current.get(buffer);
+    if (!blob) {
+      blob = audioBufferToWav(buffer);
+      beatAudioBlobs.current.set(buffer, blob);
+    }
+    return {
+      item: { ...item, id: sourceId },
+      asset: {
+        id: sourceId,
+        libraryId: id,
+        title: item.title,
+        blob,
+        peaks: item.peaks,
+        duration: buffer.duration,
+        bpm: item.bpm,
+      },
+    };
+  }, []);
+  const addToBeatmaker = async (id: string) => {
+    try {
+      const material = await resolveBeatMaterial(id);
+      if (!beatmaker.current) throw new Error("Beatmaker jest jeszcze uruchamiany.");
+      await beatmaker.current.addMaterial(material);
+      setActiveTab("beatmaker");
+      toast.success(t("Dodano do Beatmakera.", "Added to Beatmaker."));
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t("Nie udało się dodać klipu.", "Couldn't add clip."),
+      );
+    }
+  };
+  const addSynthToBeatmaker = async (sample: RenderedSample) => {
+    const id = await archiveSample(sample, "Synth");
+    if (!id || !beatmaker.current) return;
+    const material: BeatMaterial = {
+      item: {
+        id,
+        title: sample.title,
+        category: "Synth",
+        kind: "audio",
+        generated: false,
+        peaks: sample.peaks,
+        duration: sample.duration,
+      },
+      asset: {
+        id,
+        libraryId: id,
+        title: sample.title,
+        blob: audioBufferToWav(sample.buffer),
+        peaks: sample.peaks,
+        duration: sample.duration,
+      },
+    };
+    await beatmaker.current.addMaterial(material);
+    setActiveTab("beatmaker");
+  };
+
   return (
     <div className="min-h-dvh bg-background text-foreground">
-      <div className="mx-auto w-full max-w-6xl px-4 pb-16 pt-6 sm:px-6 sm:pt-10">
+      <div
+        className={`mx-auto w-full ${activeTab === "beatmaker" ? "max-w-screen-2xl" : "max-w-6xl"} px-4 pb-16 pt-6 sm:px-6 sm:pt-10`}
+      >
         <header className="mb-8 flex flex-col gap-5 sm:mb-10">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
             <div className="flex items-center gap-3">
@@ -1121,8 +1531,9 @@ export function Studio() {
           </p>
         </header>
 
-        <Tabs defaultValue="drums">
-          <TabsList className="grid-cols-6">
+        <Tabs value={activeTab} onValueChange={setActiveTab}>
+          <TabsList className="h-auto grid-cols-3 gap-1 sm:grid-cols-7">
+            <TabsTrigger value="beatmaker">BEATMAKER</TabsTrigger>
             <TabsTrigger value="drums">{t("Perkusja", "Drums")}</TabsTrigger>
             <TabsTrigger value="oneshots">{t("Melodyjne", "Melodic")}</TabsTrigger>
             <TabsTrigger value="loops">MIDI</TabsTrigger>
@@ -1144,6 +1555,23 @@ export function Studio() {
             </TabsTrigger>
           </TabsList>
 
+          <TabsContent
+            value="beatmaker"
+            forceMount
+            className={activeTab === "beatmaker" ? "" : "hidden"}
+          >
+            <Beatmaker
+              ref={beatmaker}
+              items={beatItems}
+              resolveMaterial={resolveBeatMaterial}
+              active={activeTab === "beatmaker"}
+              onStopOtherPlayback={stopActivePlayback}
+              onChooseInstrument={(instrument, onSelect) =>
+                setBeatInstrumentRequest({ instrument, onSelect })
+              }
+            />
+          </TabsContent>
+
           <TabsContent value="drums">
             <SectionHead
               title={t("Perkusja", "Drums")}
@@ -1164,6 +1592,7 @@ export function Studio() {
                   onPlay={() => void handlePlay(sample.id)}
                   onDownload={() => handleDownload(sample.id)}
                   onGenerate={() => void generateDrumSlot(sample.id as DrumType)}
+                  onAddToBeatmaker={() => void addToBeatmaker(sample.id)}
                   onSave={() => void saveSample(sample.id, sample.category ?? "Perkusja")}
                   saved={savedSampleIds.has(sample.id)}
                   saving={savingSampleIds.has(sample.id)}
@@ -1195,6 +1624,7 @@ export function Studio() {
                     const type = ONESHOT_TYPES[i % ONESHOT_TYPES.length]!.id;
                     void generateOneshotSlot(sample.id, type);
                   }}
+                  onAddToBeatmaker={() => void addToBeatmaker(sample.id)}
                   onSave={() => void saveSample(sample.id, sample.category ?? "One-shot")}
                   saved={savedSampleIds.has(sample.id)}
                   saving={savingSampleIds.has(sample.id)}
@@ -1228,7 +1658,7 @@ export function Studio() {
                 <BarLengthControl value={bars} onChange={setBars} t={t} />
                 <LoopPitchControl
                   bpm={loopBpm}
-                  onBpmChange={setLoopBpm}
+                  onBpmChange={handleLoopBpmChange}
                   randomTempo={loopRandomTempo}
                   onRandomTempoChange={setLoopRandomTempo}
                   keyName={loopKey}
@@ -1236,11 +1666,28 @@ export function Studio() {
                   mode={loopMode}
                   onModeChange={setLoopMode}
                   instrument={midiPreviewInstrument}
-                  onInstrumentChange={setMidiPreviewInstrument}
+                  onInstrumentChange={handleLoopInstrumentChange}
+                  onInstrumentAudition={stopActivePlayback}
                   librarySamples={storedSamples}
                   libraryLoading={storageLoading}
                   style={loopStyle}
-                  onStyleChange={setLoopStyle}
+                  onStyleChange={handleLoopStyleChange}
+                  density={loopDensity}
+                  onDensityChange={setLoopDensity}
+                  movement={loopMovement}
+                  onMovementChange={setLoopMovement}
+                  register={loopRegister}
+                  onRegisterChange={setLoopRegister}
+                  contour={loopContour}
+                  onContourChange={setLoopContour}
+                  swing={loopSwing}
+                  onSwingChange={setLoopSwing}
+                  timingHumanize={loopTimingHumanize}
+                  onTimingHumanizeChange={setLoopTimingHumanize}
+                  velocityHumanize={loopVelocityHumanize}
+                  onVelocityHumanizeChange={setLoopVelocityHumanize}
+                  seed={loopSeed}
+                  onSeedChange={setLoopSeed}
                   t={t}
                 />
               </div>
@@ -1256,14 +1703,33 @@ export function Studio() {
                   onPlay={() => {}}
                   onDownload={() => {}}
                   onGenerate={() => void generateLoopSlot(sample.id)}
+                  onAddToBeatmaker={() => void addToBeatmaker(sample.id)}
                   onSave={() => void saveMidiSample(sample.id)}
                   saved={savedSampleIds.has(sample.id)}
                   saving={savingSampleIds.has(sample.id)}
                   onMidiPlay={() => void handleMidiPreview(sample.id)}
+                  midiTransport={midiTransport(sample.id)}
+                  onMidiAudition={(note) => {
+                    if (sample.midi)
+                      void auditionMidiNote(sample.midi, note).catch(() =>
+                        toast.error(t("Nie udało się odsłuchać nuty.", "Couldn't audition note.")),
+                      );
+                  }}
                   onMidiChange={(midi) => void handleMidiChange(sample.id, midi)}
+                  onMidiChooseInstrument={() =>
+                    setMidiInstrumentTarget({ id: sample.id, stored: false })
+                  }
+                  midiInstrumentLabel={midiInstrumentLabel(sample.midi)}
+                  onMidiVariation={() => void handleMidiAction(sample.id, "variation")}
+                  onMidiNewRhythm={() => void handleMidiAction(sample.id, "rhythm")}
+                  onMidiNewMelody={() => void handleMidiAction(sample.id, "melody")}
                   midiPlaying={playingId === `midi-preview:${sample.id}`}
                   midiPreviewBusy={midiPreviewBusyId === sample.id}
-                  midiProgress={playingId === `midi-preview:${sample.id}` ? progress : null}
+                  midiProgress={
+                    playingId === `midi-preview:${sample.id}`
+                      ? progress
+                      : (midiPositions.current.get(sample.id) ?? 0)
+                  }
                   onMidiDownload={() => {
                     const midi = loops.find((item) => item.id === sample.id)?.midi;
                     if (!midi) {
@@ -1288,7 +1754,10 @@ export function Studio() {
           </TabsContent>
 
           <TabsContent value="synth">
-            <KilnSynthesizer onSaveRecording={saveSynthRecording} />
+            <KilnSynthesizer
+              onSaveRecording={saveSynthRecording}
+              onAddToBeatmaker={addSynthToBeatmaker}
+            />
           </TabsContent>
 
           <TabsContent value="combine">
@@ -1410,6 +1879,7 @@ export function Studio() {
                   {combineResults.map((sample) => (
                     <SampleCard
                       key={sample.sampleId}
+                      onAddToBeatmaker={() => void addToBeatmaker(sample.sampleId)}
                       sample={sample}
                       playing={playingId === sample.sampleId}
                       progress={playingId === sample.sampleId ? progress : null}
@@ -1548,17 +2018,42 @@ export function Studio() {
                     {visibleStoredSamples.map((sample) => (
                       <SampleCard
                         key={sample.storageId}
+                        onAddToBeatmaker={() => void addToBeatmaker(sample.storageId)}
                         sample={sample}
                         playing={playingId === sample.storageId}
                         progress={playingId === sample.storageId ? progress : null}
                         onPlay={() => void handlePlay(sample.storageId)}
                         onDownload={() => handleDownload(sample.storageId)}
                         onMidiPlay={() => void handleMidiPreview(sample.storageId)}
+                        midiTransport={midiTransport(sample.storageId)}
+                        onMidiAudition={(note) => {
+                          if (sample.midi)
+                            void auditionMidiNote(sample.midi, note).catch(() =>
+                              toast.error(
+                                t("Nie udało się odsłuchać nuty.", "Couldn't audition note."),
+                              ),
+                            );
+                        }}
                         onMidiChange={(midi) => void handleMidiChange(sample.storageId, midi, true)}
+                        onMidiChooseInstrument={() =>
+                          setMidiInstrumentTarget({ id: sample.storageId, stored: true })
+                        }
+                        midiInstrumentLabel={midiInstrumentLabel(sample.midi)}
+                        onMidiVariation={() =>
+                          void handleMidiAction(sample.storageId, "variation", true)
+                        }
+                        onMidiNewRhythm={() =>
+                          void handleMidiAction(sample.storageId, "rhythm", true)
+                        }
+                        onMidiNewMelody={() =>
+                          void handleMidiAction(sample.storageId, "melody", true)
+                        }
                         midiPlaying={playingId === `midi-preview:${sample.storageId}`}
                         midiPreviewBusy={midiPreviewBusyId === sample.storageId}
                         midiProgress={
-                          playingId === `midi-preview:${sample.storageId}` ? progress : null
+                          playingId === `midi-preview:${sample.storageId}`
+                            ? progress
+                            : (midiPositions.current.get(sample.storageId) ?? 0)
                         }
                         onMidiDownload={() => {
                           if (!sample.midi) {
@@ -1604,6 +2099,42 @@ export function Studio() {
           </TabsContent>
         </Tabs>
       </div>
+      {midiInstrumentTarget || beatInstrumentRequest ? (
+        <MidiInstrumentPicker
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setMidiInstrumentTarget(null);
+              setBeatInstrumentRequest(null);
+            }
+          }}
+          value={
+            beatInstrumentRequest?.instrument ??
+            (midiInstrumentTarget ? getMidiClip(midiInstrumentTarget.id)?.instrument : undefined) ??
+            "synth"
+          }
+          onSelect={(instrument) => {
+            if (beatInstrumentRequest && instrument !== "random") {
+              beatInstrumentRequest.onSelect(instrument);
+              return;
+            }
+            if (!midiInstrumentTarget) return;
+            const current = getMidiClip(midiInstrumentTarget.id);
+            if (current && instrument !== "random") {
+              void handleMidiChange(
+                midiInstrumentTarget.id,
+                { ...current, instrument },
+                midiInstrumentTarget.stored,
+              );
+            }
+          }}
+          onAudition={stopActivePlayback}
+          allowRandom={false}
+          librarySamples={storedSamples}
+          libraryLoading={storageLoading}
+          t={t}
+        />
+      ) : null}
       {editingSample ? (
         <SampleEditor
           open
@@ -1795,6 +2326,53 @@ function BarLengthControl({
   );
 }
 
+function EngineRangeControl({
+  id,
+  label,
+  value,
+  min,
+  max,
+  suffix,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  suffix: string;
+  onChange: (next: number) => void;
+  t: (polish: string, english: string) => string;
+}) {
+  return (
+    <div className="min-w-0">
+      <div className="mb-1 flex items-baseline justify-between gap-3">
+        <label htmlFor={id} className="text-sm text-muted-foreground">
+          {label}
+        </label>
+        <span className="font-mono text-xs tabular-nums text-foreground">
+          {value}
+          {suffix === "%" ? suffix : ` · ${suffix}`}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={1}
+        value={value}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="w-full"
+        aria-label={label}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={value}
+      />
+    </div>
+  );
+}
+
 function LoopPitchControl({
   bpm,
   onBpmChange,
@@ -1806,10 +2384,27 @@ function LoopPitchControl({
   onModeChange,
   instrument,
   onInstrumentChange,
+  onInstrumentAudition,
   librarySamples,
   libraryLoading,
   style,
   onStyleChange,
+  density,
+  onDensityChange,
+  movement,
+  onMovementChange,
+  register,
+  onRegisterChange,
+  contour,
+  onContourChange,
+  swing,
+  onSwingChange,
+  timingHumanize,
+  onTimingHumanizeChange,
+  velocityHumanize,
+  onVelocityHumanizeChange,
+  seed,
+  onSeedChange,
   t,
 }: {
   bpm: number;
@@ -1822,10 +2417,27 @@ function LoopPitchControl({
   onModeChange: (next: LoopModeSelection) => void;
   instrument: LoopInstrumentSelection;
   onInstrumentChange: (next: LoopInstrumentSelection) => void;
+  onInstrumentAudition: () => void;
   librarySamples: StoredSample[];
   libraryLoading: boolean;
   style: LoopStyleSelection;
   onStyleChange: (next: LoopStyleSelection) => void;
+  density: number;
+  onDensityChange: (next: number) => void;
+  movement: number;
+  onMovementChange: (next: number) => void;
+  register: MelodyRegister;
+  onRegisterChange: (next: MelodyRegister) => void;
+  contour: MelodyContour;
+  onContourChange: (next: MelodyContour) => void;
+  swing: number;
+  onSwingChange: (next: number) => void;
+  timingHumanize: number;
+  onTimingHumanizeChange: (next: number) => void;
+  velocityHumanize: number;
+  onVelocityHumanizeChange: (next: number) => void;
+  seed: number;
+  onSeedChange: (next: number) => void;
   t: (polish: string, english: string) => string;
 }) {
   const [instrumentPickerOpen, setInstrumentPickerOpen] = useState(false);
@@ -1866,7 +2478,6 @@ function LoopPitchControl({
         max={180}
         step={1}
         value={bpm}
-        disabled={randomTempo}
         onChange={(event) => onBpmChange(Number(event.target.value))}
         className="w-full disabled:cursor-not-allowed disabled:opacity-40"
         aria-valuemin={60}
@@ -1874,6 +2485,12 @@ function LoopPitchControl({
         aria-valuenow={bpm}
         aria-label={t("Tempo MIDI w BPM", "MIDI tempo in BPM")}
       />
+      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+        {t(
+          "Tempo i instrument zmieniają także gotowe klipy poniżej, bez zmiany nut. Losowe tempo dotyczy nowej generacji.",
+          "Tempo and instrument also update the clips below without changing notes. Random tempo applies to new generations.",
+        )}
+      </p>
       <div className="mt-3 grid grid-cols-2 gap-3">
         <div className="min-w-0">
           <label htmlFor="loop-key" className="mb-1 block text-sm text-muted-foreground">
@@ -1948,11 +2565,150 @@ function LoopPitchControl({
           ))}
         </select>
       </div>
+      <div className="mt-4 border-t border-border pt-4">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              {t("Silnik frazy", "Phrase engine")}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "Motyw, rytm, kontur i kontrolowana losowość",
+                "Motif, rhythm, contour, and controlled randomness",
+              )}
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>{t("Seed", "Seed")}</span>
+            <input
+              type="number"
+              min={1}
+              max={2147483647}
+              value={seed}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                if (Number.isFinite(next) && next > 0) onSeedChange(Math.round(next));
+              }}
+              className="h-9 w-28 rounded-md border border-border bg-background px-2 text-right font-mono tabular-nums text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+              aria-label={t("Seed generatora melodii", "Melody generator seed")}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => onSeedChange(randomSeed())}
+              aria-label={t("Losuj nowy seed", "Randomize seed")}
+              title={t("Losuj nowy seed", "Randomize seed")}
+            >
+              <Dices />
+            </Button>
+          </label>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <EngineRangeControl
+            id="loop-density"
+            label={t("Gęstość", "Density")}
+            value={density}
+            min={0}
+            max={100}
+            suffix="%"
+            onChange={onDensityChange}
+            t={t}
+          />
+          <EngineRangeControl
+            id="loop-movement"
+            label={t("Ruch nut", "Note movement")}
+            value={movement}
+            min={0}
+            max={100}
+            suffix={
+              movement < 34
+                ? t("płynny", "smooth")
+                : movement > 66
+                  ? t("szeroki", "wide")
+                  : t("średni", "medium")
+            }
+            onChange={onMovementChange}
+            t={t}
+          />
+          <div className="min-w-0">
+            <label htmlFor="loop-register" className="mb-1 block text-sm text-muted-foreground">
+              {t("Rejestr", "Register")}
+            </label>
+            <select
+              id="loop-register"
+              value={register}
+              onChange={(event) => onRegisterChange(event.target.value as MelodyRegister)}
+              className="h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+              aria-label={t("Preferowany rejestr melodii", "Preferred melody register")}
+            >
+              <option value="LOW">{t("Niski", "Low")}</option>
+              <option value="MID">{t("Średni", "Mid")}</option>
+              <option value="HIGH">{t("Wysoki", "High")}</option>
+              <option value="WIDE">{t("Szeroki", "Wide")}</option>
+            </select>
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="loop-contour" className="mb-1 block text-sm text-muted-foreground">
+              {t("Kontur", "Contour")}
+            </label>
+            <select
+              id="loop-contour"
+              value={contour}
+              onChange={(event) => onContourChange(event.target.value as MelodyContour)}
+              className="h-11 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+              aria-label={t("Kontur melodii", "Melody contour")}
+            >
+              <option value="ascending">{t("Wznoszący", "Ascending")}</option>
+              <option value="descending">{t("Opadający", "Descending")}</option>
+              <option value="arch">{t("Łuk", "Arch")}</option>
+              <option value="valley">{t("Dolina", "Valley")}</option>
+              <option value="wave">{t("Fala", "Wave")}</option>
+              <option value="flat">{t("Płaski", "Flat")}</option>
+              <option value="rise-and-fall">{t("Wzrost i opadanie", "Rise and fall")}</option>
+              <option value="controlled-random">
+                {t("Kontrolowany losowy", "Controlled random")}
+              </option>
+            </select>
+          </div>
+          <EngineRangeControl
+            id="loop-swing"
+            label={t("Swing", "Swing")}
+            value={swing}
+            min={0}
+            max={50}
+            suffix="%"
+            onChange={onSwingChange}
+            t={t}
+          />
+          <EngineRangeControl
+            id="loop-timing-humanize"
+            label={t("Humanizacja czasu", "Timing humanize")}
+            value={timingHumanize}
+            min={0}
+            max={12}
+            suffix="%"
+            onChange={onTimingHumanizeChange}
+            t={t}
+          />
+          <EngineRangeControl
+            id="loop-velocity-humanize"
+            label={t("Humanizacja velocity", "Velocity humanize")}
+            value={velocityHumanize}
+            min={0}
+            max={16}
+            suffix="%"
+            onChange={onVelocityHumanizeChange}
+            t={t}
+          />
+        </div>
+      </div>
       <MidiInstrumentPicker
         open={instrumentPickerOpen}
         onOpenChange={setInstrumentPickerOpen}
         value={instrument}
         onSelect={onInstrumentChange}
+        onAudition={onInstrumentAudition}
         librarySamples={librarySamples}
         libraryLoading={libraryLoading}
         t={t}
@@ -1972,6 +2728,8 @@ function MidiInstrumentPicker({
   onOpenChange,
   value,
   onSelect,
+  onAudition,
+  allowRandom = true,
   librarySamples,
   libraryLoading,
   t,
@@ -1980,10 +2738,13 @@ function MidiInstrumentPicker({
   onOpenChange: (open: boolean) => void;
   value: LoopInstrumentSelection;
   onSelect: (instrument: LoopInstrumentSelection) => void;
+  onAudition: () => void;
+  allowRandom?: boolean;
   librarySamples: StoredSample[];
   libraryLoading: boolean;
   t: (polish: string, english: string) => string;
 }) {
+  const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<LoopInstrumentSelection>(value);
   const [query, setQuery] = useState("");
@@ -1997,8 +2758,10 @@ function MidiInstrumentPicker({
 
   const choices = useMemo<InstrumentChoice[]>(
     () => [
-      { id: "random", label: t("Losowo", "Random"), group: t("Losowo", "Random") },
-      ...MIDI_SELECTABLE_INSTRUMENTS.map((item) => ({
+      ...(allowRandom
+        ? [{ id: "random" as const, label: t("Losowo", "Random"), group: t("Losowo", "Random") }]
+        : []),
+      ...(allowRandom ? MIDI_SELECTABLE_INSTRUMENTS : LOOP_INSTRUMENTS).map((item) => ({
         id: item.id,
         label: translateInstrumentLabel(item.label, t),
         group: translateInstrumentGroup(item.group, t),
@@ -2009,7 +2772,7 @@ function MidiInstrumentPicker({
         group: t("Moja biblioteka", "My library"),
       })),
     ],
-    [librarySamples, t],
+    [allowRandom, librarySamples, t],
   );
   const groups = useMemo(
     () => [...new Set(choices.filter((item) => item.id !== "random").map((item) => item.group))],
@@ -2084,7 +2847,7 @@ function MidiInstrumentPicker({
                   step: 0,
                   durationSteps: 8,
                   pitch: 60,
-                  velocity: 100,
+                  velocity: 0.8,
                   track: "melody",
                   voice: "lead",
                 },
@@ -2136,6 +2899,7 @@ function MidiInstrumentPicker({
       return;
     }
     try {
+      onAudition();
       await resumeAudio();
       const playback = await playBuffer(preview.buffer);
       setPlaying(true);
@@ -2150,8 +2914,8 @@ function MidiInstrumentPicker({
   };
 
   const apply = () => {
-    onSelect(selected);
     close();
+    onSelect(selected);
   };
 
   return (
@@ -2164,16 +2928,16 @@ function MidiInstrumentPicker({
       onClick={(event) => {
         if (event.target === dialogRef.current) close();
       }}
-      aria-labelledby="midi-instrument-picker-title"
+      aria-labelledby={titleId}
       className="m-auto flex h-[min(88dvh,760px)] w-[min(960px,calc(100%-1rem))] max-w-none flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-2xl backdrop:bg-black/75"
       style={{ display: open ? "flex" : "none" }}
     >
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border px-4 py-4 sm:px-6">
         <div className="min-w-0">
           <p className="font-mono text-xs uppercase tracking-[0.18em] text-muted-foreground">
-            {t("Generowanie MIDI", "MIDI generation")}
+            {t("Instrument MIDI", "MIDI instrument")}
           </p>
-          <h2 id="midi-instrument-picker-title" className="mt-1 font-display text-xl font-semibold">
+          <h2 id={titleId} className="mt-1 font-display text-xl font-semibold">
             {t("Wybierz instrument", "Choose an instrument")}
           </h2>
         </div>

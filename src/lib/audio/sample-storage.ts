@@ -209,7 +209,7 @@ export async function updateStoredMidi(id: string, midi: MidiClip): Promise<void
         reject(new Error(`Stored sample "${id}" was not found.`));
         return;
       }
-      store.put({ ...request.result, midi });
+      store.put({ ...request.result, midi, bpm: midi.bpm, bars: midi.bars });
     };
     request.onerror = () =>
       reject(request.error ?? new Error("Unable to read the stored MIDI sample."));

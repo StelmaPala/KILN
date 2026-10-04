@@ -148,13 +148,15 @@ export function wrapSample(
 
 export async function playBuffer(
   buffer: AudioBuffer,
-  options: { loop?: boolean } = {},
+  options: { loop?: boolean; offsetSeconds?: number; signal?: AbortSignal } = {},
 ): Promise<{
   startedAt: number;
   duration: number;
   ended: Promise<void>;
 }> {
   await resumeAudio();
+  // A newer MIDI edit may have superseded this preview while audio was resuming.
+  options.signal?.throwIfAborted();
   stopPlayback();
   const ctx = getAudioContext();
   const source = ctx.createBufferSource();
@@ -170,8 +172,12 @@ export async function playBuffer(
     resolveEnded();
   };
   activeSource = source;
-  source.start();
-  return { startedAt: ctx.currentTime, duration: buffer.duration, ended };
+  const offset = Math.max(
+    0,
+    Math.min(options.offsetSeconds ?? 0, buffer.duration - 1 / buffer.sampleRate),
+  );
+  source.start(0, offset);
+  return { startedAt: ctx.currentTime - offset, duration: buffer.duration, ended };
 }
 
 export function setPlaybackLoop(loop: boolean): void {
